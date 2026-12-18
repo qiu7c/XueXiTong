@@ -1,0 +1,8 @@
+*.sqlite*
+*.db
+.cx-bank*
+.env*
+*.local.*
+node_modules/
+work/
+outputs/

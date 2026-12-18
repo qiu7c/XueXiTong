@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name         ccの学习通答题助手
 // @namespace    local.cx.deepseek.homework
-// @version      1.3.0
+// @version      1.4.0
 // @author       cc
-// @description  学习通作业、章节测验，支持在答题框粘贴文字和截图。仅文字客观题可查公益题库。简答仅用个人 AI。核对后手动提交。
+// @description  学习通作业与章节测验。支持复制题目、答题框粘贴文字和截图、拖动悬浮进度条。仅文字客观题可查公益题库，简答仅用个人 AI。核对后手动提交。
 // @downloadURL  https://raw.githubusercontent.com/qiu7c/XueXiTong/main/cc-xuexitong.user.js
 // @updateURL    https://raw.githubusercontent.com/qiu7c/XueXiTong/main/cc-xuexitong.user.js
 // @match        https://*.chaoxing.com/*
@@ -588,6 +588,47 @@
       if(frame.matches(frameSelector)&&frame.closest(questionSelector))installPaste(frame.contentDocument,frame);
     }catch{} // 仅处理可访问的同源编辑器。
   }
+  // 仅恢复题干和选项中的浏览器默认选择、复制与右键菜单，不读写剪贴板。
+  const copyStore='cc-copy-question-v1';
+  let allowCopy=GM_getValue(copyStore,true)!==false;
+  const copyArea=':is(.questionLi,.TiMu) :is(.mark_name,.qtContent,.questionTitle,.Zy_TItle,.questionLi h3,.answerBg,.answer_p,.mark_letter li,.qtDetail li,.qtDetail label,.stem_answer label,.Zy_ulTop li,.TiMu li .after,.TiMu li label)';
+  const copyStyle=document.createElement('style');
+  copyStyle.textContent=copyArea+', '+copyArea+' * { -webkit-user-select:text!important;user-select:text!important;-webkit-touch-callout:default!important }';
+  function applyCopyStyle(){
+    if(!allowCopy)copyStyle.remove();
+    else if(!copyStyle.isConnected)(document.head||document.documentElement)?.append(copyStyle);
+  }
+  function inQuestion(node){
+    const el=node?.nodeType===3?node.parentElement:node;
+    return !!el?.closest?.(copyArea)&&!el.closest('input,textarea,select,button,[contenteditable],.edui-editor,.mark_answer');
+  }
+  function selectedQuestion(){
+    const sel=window.getSelection();
+    return sel&&!sel.isCollapsed&&inQuestion(sel.anchorNode)&&inQuestion(sel.focusNode);
+  }
+  for(const event of ['selectstart','contextmenu','mousedown']){
+    window.addEventListener(event,e=>{
+      if(!allowCopy||!inQuestion(e.target))return;
+      if(event==='mousedown'&&e.target.closest('a,label,[draggable=true]'))return;
+      e.stopImmediatePropagation();
+    },true);
+  }
+  for(const event of ['beforecopy','copy','keydown','keyup']){
+    window.addEventListener(event,e=>{
+      if(!allowCopy||e.target.closest?.('input,textarea,[contenteditable],#cx-ds-helper'))return;
+      if(event.startsWith('key')&&!(e.ctrlKey||e.metaKey))return;
+      if(event.startsWith('key')&&!(e.code==='KeyC'||e.key?.toLowerCase()==='c'||e.key==='Insert'||e.keyCode===67))return;
+      if(selectedQuestion())e.stopImmediatePropagation();
+    },true);
+  }
+  // 鼠标划选选项文字结束时不触发该选项的单击作答。
+  window.addEventListener('click',e=>{
+    if(allowCopy&&e.detail>0&&inQuestion(e.target)&&selectedQuestion()&&
+       window.getSelection().containsNode(e.target,true)){
+      e.stopImmediatePropagation();
+      e.preventDefault();
+    }
+  },true);
   installPaste(document);
   document.addEventListener('load',e=>{if(e.target?.tagName==='IFRAME')bindEditor(e.target);},true);
   const topPage=window.self===window.top;
@@ -614,10 +655,10 @@
       button:enabled:hover,.file:hover{filter:brightness(.96)}
       header,.row,nav,.line,.between,#types,#open,nav button{display:flex;align-items:center;gap:8px}
       header,nav{flex:none}
-      header{padding:13px 16px;background:var(--dark);color:white;cursor:move;user-select:none;touch-action:none}
+      header{padding:13px 16px;background:var(--dark);color:white;user-select:none;touch-action:none}
       header b{font-size:16px;white-space:nowrap}
       header i{display:grid;place-items:center;width:32px;height:32px;background:#aaeed6;color:#113f3b;border-radius:10px;font:800 17px system-ui}
-      header span{font:600 11px system-ui;letter-spacing:.5px;color:#c4e7df;border:1px solid #ffffff38;border-radius:6px;padding:2px 6px}
+      header span:not(.grip){font:600 11px system-ui;letter-spacing:.5px;color:#c4e7df;border:1px solid #ffffff38;border-radius:6px;padding:2px 6px}
       header button{margin-left:auto;color:white;background:#ffffff14;line-height:1;font-size:20px;padding:6px 9px}
       nav{border-bottom:1px solid var(--line);padding:0 13px;gap:5px}
       nav button{flex:1;justify-content:center;gap:6px;border-radius:0;color:var(--muted);background:white;
@@ -630,8 +671,24 @@
       small,.hint{font-size:12px;color:var(--muted);display:block;overflow-wrap:anywhere}
       .hint{background:#f3f7f7;border-radius:10px;padding:10px 12px}
       #open,#go,#save,#bankSave{background:var(--green);color:white;font-weight:650}
-      #open{border-radius:24px;padding:10px 16px;font-size:13px}
-      #open:before{content:"";width:8px;height:8px;background:#b1ffdd;border-radius:50%}
+      #open{--ring:#8ff2ca;--fill:0%;gap:9px;color:#fff;background:#103d3b;border:1px solid #ffffff50;
+        box-shadow:0 4px 16px #0b353637,0 1px 3px #132f3026;padding:5px 12px 5px 5px;
+        border-radius:28px;cursor:grab;touch-action:none;user-select:none;white-space:nowrap}
+      #open>*{pointer-events:none}
+      #open.idle{padding:5px}#open.idle .miniInfo,#open.idle .grip{display:none}
+      #open.running{--ring:#ffd180}
+      #dial{display:grid;place-items:center;flex:none;width:36px;height:36px;border-radius:50%;
+        background:conic-gradient(var(--ring) var(--fill),#ffffff30 0)}
+      #dial b{display:grid;place-items:center;width:30px;height:30px;border-radius:50%;
+        background:#174a47;color:#d3fff0;font-size:16px;font-weight:800;letter-spacing:-.6px}
+      #open.idle #dial{background:#adf2d8}#open.idle #dial b{background:none;color:#113d39}
+      .miniInfo{display:grid;gap:1px;line-height:1.1;font-variant-numeric:tabular-nums}
+      #miniState{color:#bde5db;font-size:11px;font-weight:500}
+      #miniCount{font-size:14px;font-weight:700}
+      .grip{flex:none;width:10px;height:16px;background:radial-gradient(circle,currentColor 1.2px,transparent 1.4px) 0 0/5px 5px;opacity:.54}
+      header{cursor:grab}header.dragging,#open.dragging{cursor:grabbing}
+      #open:focus-visible{outline:2px solid white;outline-offset:-4px}
+      @media(max-width:380px){#open:not(.idle){gap:6px;padding-right:9px}#open .grip{display:none}}
       #overview{padding:14px;border-radius:13px;background:linear-gradient(105deg,#e8f7f1,#eff7f9)}
       #count{font-size:16px;font-variant-numeric:tabular-nums}
       progress{display:block;accent-color:var(--green);width:100%;border:none;border-radius:6px;overflow:hidden;height:7px;margin-top:11px;background:#d2e7e0}
@@ -670,15 +727,14 @@
       details{margin:14px 0 10px;border-block:1px solid var(--line);padding:10px 0}
       summary{color:var(--green);font-size:13px;font-weight:600}
       details[open]{padding-bottom:13px}select+small,input+small{margin-top:5px}
-      #pasteLine{margin:9px 0 0;color:#345759;font-size:12px;font-weight:500}
-      #pasteLine input{accent-color:var(--green)}
-      #pasteLine small{margin:3px 0 0 22px}
+      .permissions{display:flex;flex-wrap:wrap;gap:6px 16px;margin:11px 0 2px}
+      .permissions label{margin:0;color:#345759;font-size:13px;font-weight:500;cursor:pointer}
       @media(max-width:420px){
         section{width:calc(100vw - 20px);border-radius:15px}
         header{padding:10px 12px}header b{font-size:15px}nav{padding:0 8px}
         main{padding:12px 12px 0}.row{gap:5px}#overview{padding:12px}
         input:not([type=checkbox]),select{font-size:16px;padding:7px;height:41px}
-        #open{padding:9px 13px}.actions{padding-bottom:10px}
+        .actions{padding-bottom:10px}
         .row:not(.actions){align-items:flex-end}.row label{font-size:12px}
       }
       @media(max-width:340px){nav svg,header span{display:none}.actions .row button{font-size:12px;padding-inline:2px}}
@@ -691,9 +747,13 @@
         .actions{position:static}#task .actions{position:sticky}
       }
     </style>
-    <button id="open" aria-label="展开学习通答题助手">ccの答题助手</button>
+    <button id="open" class="idle" title="单击展开，拖动可移动" aria-label="展开学习通答题助手">
+      <span id="dial"><b>cc</b></span>
+      <span class="miniInfo"><span id="miniState"></span><span id="miniCount"></span></span>
+      <span class="grip" aria-hidden="true"></span>
+    </button>
     <section hidden aria-label="ccの学习通答题助手">
-      <header><i>cc</i><b>ccの学习通答题助手</b><span>v1.3.0</span><button id="mini" title="收起面板" aria-label="收起面板">−</button></header>
+      <header title="拖动标题栏可移动面板"><span class="grip" aria-hidden="true"></span><i>cc</i><b>ccの学习通答题助手</b><span>v1.4.0</span><button id="mini" title="收起面板" aria-label="收起面板">−</button></header>
       <nav aria-label="助手功能">
         <button id="taskTab"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="3"/><path d="m8 12 3 3 5-6"/></svg><span>自动答题</span></button>
         <button id="apiTab"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4m5 0h9M3 17h9m5 0h4"/><circle cx="9.5" cy="7" r="2.5"/><circle cx="14.5" cy="17" r="2.5"/></svg>API 设置</button>
@@ -732,7 +792,10 @@
           <div id="state" role="status">保留已有答案，只填写未答题目。</div>
           <div id="log" aria-label="本轮记录，点击可定位"></div>
           <div class="hint" id="target"></div>
-          <label id="pasteLine"><input id="allowPaste" type="checkbox">允许在答题框粘贴文字和截图<small>截图由学习通富文本编辑器上传。</small></label>
+          <div class="permissions">
+            <label title="选中题干或选项后按 Ctrl / ⌘ + C，也可右键复制"><input id="allowCopy" type="checkbox">允许复制题目</label>
+            <label id="pasteLine" title="截图由学习通富文本编辑器上传"><input id="allowPaste" type="checkbox">允许粘贴文字和截图</label>
+          </div>
           <div class="actions">
             <button id="go">一键自动答题</button>
             <small>简答题仅用个人 AI，不查库、不上传。AI 可能计费，请核对后手动提交。</small>
@@ -779,6 +842,13 @@
     document.body.append(host);
     const $=s=>ui.querySelector(s);
     const state=msg=>$('#state').textContent=msg;
+    $('.permissions').hidden=summaryPage();
+    $('#allowCopy').checked=allowCopy;
+    $('#allowCopy').onchange=()=>{
+      allowCopy=$('#allowCopy').checked;
+      applyCopyStyle();
+      GM_setValue(copyStore,allowCopy);
+    };
     $('#pasteLine').hidden=detailPage()||summaryPage();
     $('#allowPaste').checked=allowPaste;
     $('#allowPaste').onchange=()=>{
@@ -876,6 +946,7 @@
     function gradeStatus(){
       const rows=gradeRows();
       const shorts=rows.filter(gradedShort).length;
+      if(!busy)updateMini('作业详情',rows.length,rows.length);
       const onlyShort=rows.length>0&&shorts===rows.length;
       const count=cls=>rows.filter(el=>el.querySelector('.mark_score .'+cls)).length;
       $('#count').textContent=shorts?'共 '+rows.length+' 题 · 简答题 '+shorts+' 题不参与共享':'共 '+rows.length+' 题 · 全对 '+count('marking_dui')+' · 部分对 '+count('marking_bandui')+' · 错 '+count('marking_cuo');
@@ -904,6 +975,7 @@
       busy=true;stopped=false;lock();
       go.disabled=false;go.classList.add('stop');go.textContent='停止同步';
       progress.max=items.length;progress.value=0;
+      updateMini('同步中',0,items.length);
       const stats={saved:0,duplicate:0,conflict:0,invalid:0};
       const summary=()=>'新增 '+stats.saved+' 题，已有 '+stats.duplicate+' 题，跳过 '+(rows.length-items.length+stats.invalid)+' 题，冲突 '+stats.conflict+' 题。';
       try{
@@ -927,6 +999,7 @@
             if(k==='conflict'||k==='invalid')record(x.el,x.i+1,k==='conflict'?'标准答案冲突，已暂停共享':'格式异常，未保存');
           });
           progress.value=i;
+          updateMini('同步中',i,items.length);
         }
         state((stopped?'已停止。':'同步完成。')+summary());
       }catch(e){state((stopped?'已停止。':e.message+'。')+summary()+'可重新同步，已有记录会去重。');}
@@ -966,6 +1039,15 @@
       await syncGrade(true);
     }
 
+    function updateMini(label,n,total){
+      const btn=$('#open'),count=total?(label==='作业详情'?total+' 题':n+' / '+total):'';
+      btn.classList.toggle('idle',!total);
+      btn.classList.toggle('running',busy);
+      btn.style.setProperty('--fill',(total?Math.round(n*100/total):0)+'%');
+      $('#miniState').textContent=label;
+      $('#miniCount').textContent=count;
+      btn.setAttribute('aria-label','展开学习通答题助手'+(count?'，'+label+' '+count:''));
+    }
     function refresh(){
       if(detailPage())return gradeStatus();
       if(summaryPage()){
@@ -991,7 +1073,7 @@
       const ai=saved.key||local?new URL(saved.url).host+' · '+saved.model+' · '+saved.parallel+' 路并发'+(shorts<all.length?' · '+reviewNames[saved.review]:''):'个人 AI 未配置';
       const source=bank.enabled?'公益题库「'+bank.group+'」'+bank.parallel+' 路':'公益题库未开启';
       $('#target').textContent=!all.length?'请进入学习通作业或章节测验作答页，等待题目加载。':(shorts<all.length?source+' · ':'')+ai;
-      $('#open').textContent=all.length?(busy?'答题中 ':'已答 ')+n+' / '+all.length+' 题':'ccの答题助手';
+      updateMini(busy?'答题中':n===all.length?'已填完':'已答',n,all.length);
       if(!busy){
         go.disabled=!all.length||testing||n===all.length;
         go.textContent=all.length&&n===all.length?'已全部填写，请核对':'一键自动答题';
@@ -1011,29 +1093,75 @@
       refresh();
       clamp();
     }
+    // 记住与最近两条边的距离，切换面板大小、调整窗口时仍能找到悬浮窗。
+    const positionStore='cc-panel-position-v1';
+    let anchor=GM_getValue(positionStore,null);
+    if(!Number.isFinite(anchor?.x)||!Number.isFinite(anchor?.y))anchor=null;
+    function bounds(){
+      const w=document.documentElement.clientWidth||innerWidth;
+      const h=document.documentElement.clientHeight||innerHeight;
+      const box=host.getBoundingClientRect();
+      return {x:Math.max(0,w-box.width),y:Math.max(0,h-box.height)};
+    }
+    const limit=(v,max)=>Math.min(Math.max(v,Math.min(6,max/2)),Math.max(max-6,max/2));
+    function move(x,y,b=bounds()){
+      host.style.inset=limit(y,b.y)+'px auto auto '+limit(x,b.x)+'px';
+    }
     function clamp(){
-      const r=host.getBoundingClientRect();
-      if(r.right>innerWidth||r.bottom>innerHeight||r.top<0||r.left<0) move(r.left,r.top);
+      if(!anchor){
+        host.style.inset='auto clamp(10px,3vw,18px) clamp(10px,3vw,18px) auto';
+        return;
+      }
+      const b=bounds();
+      move(anchor.right?b.x-anchor.x:anchor.x,anchor.bottom?b.y-anchor.y:anchor.y,b);
     }
-    function move(x,y){
-      host.style.inset='auto';
-      host.style.left=Math.max(0,Math.min(x,innerWidth-host.offsetWidth))+'px';
-      host.style.top=Math.max(0,Math.min(y,innerHeight-host.offsetHeight))+'px';
+    function dragHandle(handle){
+      let drag=null,blockClick=false;
+      handle.onpointerdown=e=>{
+        if(e.button!==0||e.isPrimary===false||drag||e.target.closest('#mini'))return;
+        blockClick=false;
+        const r=host.getBoundingClientRect();
+        handle.setPointerCapture(e.pointerId);
+        drag={id:e.pointerId,x:e.clientX,y:e.clientY,left:r.left,top:r.top,moved:false};
+      };
+      handle.onpointermove=e=>{
+        if(!drag||drag.id!==e.pointerId)return;
+        const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+        if(!drag.moved&&Math.hypot(dx,dy)<5)return;
+        drag.moved=true;
+        handle.classList.add('dragging');
+        move(drag.left+dx,drag.top+dy);
+      };
+      function finish(e){
+        if(!drag||drag.id!==e.pointerId)return;
+        const moved=drag.moved;
+        drag=null;
+        handle.classList.remove('dragging');
+        if(!moved)return;
+        blockClick=true;
+        if(e.type!=='pointerup'){clamp();return;}
+        const b=bounds(),{left,top}=host.getBoundingClientRect();
+        const right=left>b.x/2,bottom=top>b.y/2;
+        anchor={right,bottom,x:right?b.x-left:left,y:bottom?b.y-top:top};
+        GM_setValue(positionStore,anchor);
+      }
+      handle.onpointerup=handle.onpointercancel=handle.onlostpointercapture=finish;
+      handle.addEventListener('click',e=>{
+        if(blockClick&&e.detail>0){e.stopImmediatePropagation();e.preventDefault();}
+        blockClick=false;
+      },true);
     }
-    $('header').onpointerdown=e=>{
-      if(e.target.closest('button')||e.button!==0) return;
-      const r=host.getBoundingClientRect(),dx=e.clientX-r.left,dy=e.clientY-r.top;
-      $('header').setPointerCapture(e.pointerId);
-      $('header').onpointermove=p=>move(p.clientX-dx,p.clientY-dy);
-      $('header').onlostpointercapture=()=>$('header').onpointermove=null;
-    };
+    dragHandle($('header'));
+    dragHandle($('#open'));
     window.addEventListener('resize',clamp);
-    if(typeof ResizeObserver==='function') new ResizeObserver(clamp).observe(host);
+    if(typeof ResizeObserver==='function')new ResizeObserver(clamp).observe(host);
+    clamp();
     let minimized=false;
     function minimize(){
       minimized=true;
       $('section').hidden=true;
       $('#open').hidden=false;
+      clamp();
     }
     $('#mini').onclick=minimize;
     ui.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('section').hidden){minimize();$('#open').focus();}});
@@ -1053,8 +1181,11 @@
     $('#taskTab').onclick=()=>show(false);
     $('#scan').onclick=()=>{refresh();if(detailPage()||summaryPage())return;state(list().length?'已更新题目列表。':'等待作业或章节测验加载。');};
     if(topPage && typeof GM_registerMenuCommand==='function'){
-      GM_registerMenuCommand('ccの学习通答题助手 · 公益题库',()=>{host.style.inset='auto 18px 20px auto';show('bank');});
-      GM_registerMenuCommand('ccの学习通答题助手 · API 设置',()=>{host.style.inset='auto 18px 20px auto';show(true);});
+      GM_registerMenuCommand('ccの学习通答题助手 · 重置悬浮窗位置',()=>{
+        anchor=null;GM_deleteValue(positionStore);clamp();
+      });
+      GM_registerMenuCommand('ccの学习通答题助手 · 公益题库',()=>show('bank'));
+      GM_registerMenuCommand('ccの学习通答题助手 · API 设置',()=>show(true));
     }
     $('#preset').onchange=()=>{
       const preset=$('#preset').value;
@@ -1484,6 +1615,7 @@
     watch.observe(document.body,{childList:true,subtree:true});
   }
   function start(){
+    applyCopyStyle();
     document.querySelectorAll(frameSelector).forEach(bindEditor);
     if(topPage||list().length||detailPage()||summaryPage())mount();
     else if(workPage||/\/ananas\/|\/mooc-ans\//i.test(location.pathname)){

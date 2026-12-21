@@ -119,6 +119,30 @@ function media(video) {
   };
   return m;
 }
+async function verifyLayout() {
+  const p = mount(chapter('命中题目', 1));
+  for (const [tab, pane, action] of [
+    ['courseTab', 'coursePane', 'courseRun'],
+    ['taskTab', 'task', 'go'],
+    ['apiTab', 'settings', 'save'],
+    ['bankTab', 'bankSettings', 'bankSave'],
+  ]) {
+    p.$('#' + tab).click();
+    assert.equal(p.$('#' + tab).getAttribute('aria-pressed'), 'true');
+    assert.equal(p.$('#' + pane).hidden, false);
+    assert.ok(p.$('#' + pane + ' > .pane + .actions #' + action));
+  }
+  p.$('#taskTab').click();
+  p.$('#sourceBox').open = true;
+  p.$('#mini').click();
+  p.$('#open').click();
+  assert.equal(p.$('#sourceBox').open, true);
+  assert.equal(p.$('#percent').textContent, '0%');
+  await p.go();
+  assert.equal(p.$('#percent').textContent, '100%');
+  p.w.close();
+}
+
 async function verifyCourseAndSearch() {
   const popup = mount(
     '<video></video><div class="ans-videoquiz"><button id="videoquiz-submit" hidden>提交</button><button id="videoquiz-continue">继续学习</button></div>',
@@ -393,6 +417,7 @@ async function verifyFunctionalChanges() {
 }
 
 (async () => {
+  await verifyLayout();
   await verifyCourseAndSearch();
   await verifyFunctionalChanges();
   const store = {},

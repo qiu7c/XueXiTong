@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CcのXueXiTong
 // @namespace    local.cx.deepseek.homework
-// @version      1.8.0
+// @version      1.9.0
 // @author       cc
 // @description  学习通课程播放、阅读翻页、章节测验、作业和考试。文字客观题先查公益题库，未命中再用个人 AI，填空和简答仅用个人 AI。核对后手动提交。
 // @downloadURL  https://raw.githubusercontent.com/qiu7c/XueXiTong/main/cc-xuexitong.user.js
@@ -1013,43 +1013,160 @@
     const ui=host.attachShadow({mode:'closed'});
     ui.innerHTML=`
     <style>
-      *{box-sizing:border-box} [hidden],:is(#log,#target,#feedback,#types):empty{display:none!important}
       :host{color-scheme:light}
-      section,#open,#lookupDialog,#selectionSearch{--green:#007668;--dark:#143d3d;--mist:#edf7f5;--line:#dce7e5;--muted:#536e72;
-        font:14px/1.55 system-ui,"Microsoft YaHei",sans-serif;letter-spacing:normal;text-align:left;
-        box-shadow:0 10px 42px #0a333329,0 2px 8px #142d3615}
-      #lookupDialog{width:min(426px,calc(100vw - 24px));max-height:calc(100dvh - 32px);overflow:auto;border:none;border-radius:18px;color:#183836;background:white;padding:18px;position:fixed;inset:0;margin:auto}
-      #lookupDialog::backdrop{background:#0b292963}
-      #lookupDialog textarea{width:100%;font:inherit;border:1px solid #c9dbd8;border-radius:9px;resize:vertical;padding:8px;color:inherit;background:white}
-      #lookupDialog .hint{white-space:pre-wrap;max-height:32vh;overflow:auto}
-      #selectionSearch{position:fixed;padding:6px 12px;background:var(--dark);color:white;z-index:2}
-      #searchBank{background:var(--green);color:white}
-      #draftNote,#auditNote{font-size:12px;color:#526e70;padding:4px 0}
-      section{width:min(392px,calc(100vw - 24px));max-height:calc(100vh - 32px);max-height:calc(100dvh - 32px);
-        display:flex;flex-direction:column;overflow:hidden;background:white;color:#183836;border-radius:19px;border:1px solid #16393418}
-      button,.file,summary{cursor:pointer;touch-action:manipulation}
-      button,.file{font:inherit;font-weight:550;color:#096659;background:var(--mist);border:0;border-radius:10px;padding:9px 10px;text-align:center;transition:background .15s}
-      button:focus-visible,summary:focus-visible{outline:2px solid #18ad96;outline-offset:-2px}
-      button:disabled{opacity:.55;cursor:default}
+      *{box-sizing:border-box}
+      [hidden],:is(#log,#target,#feedback,#types,#state,#courseStats,#historyList):empty{display:none!important}
+      section,#open,#lookupDialog,#selectionSearch{
+        --brand:#007b68;--dark:#123e39;--line:#e1e8e7;--muted:#5b6d70;--ink:#162f32;--wash:#eef6f3;
+        color:var(--ink);font:14px/1.5 "Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+        text-align:left;letter-spacing:normal;box-shadow:0 12px 42px #0c323327,0 2px 6px #09252512;
+        font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+      section{width:min(378px,calc(100vw - 24px));max-height:min(690px,calc(100vh - 28px));
+        max-height:min(690px,calc(100dvh - 28px));display:flex;flex-direction:column;
+        background:#f5f8f8;border:1px solid #102f3217;overflow:hidden;border-radius:18px}
+      svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;
+        stroke-linejoin:round;flex:none;pointer-events:none}
+      button,.file,summary,label:has(input[type=checkbox]){cursor:pointer;touch-action:manipulation}
+      button,.file{font-family:inherit;font-size:13px;line-height:1.4;font-weight:600;
+        color:#245451;background:var(--wash);border:0;border-radius:9px;padding:9px 11px;text-align:center;
+        transition:background .14s,box-shadow .14s,filter .14s}
+      button:disabled,fieldset:disabled :is(input,select,label,button){cursor:default;opacity:.52}
       button:enabled:hover,.file:hover{filter:brightness(.96)}
-      header,.row,nav,.line,.between,#types,#open,nav button{display:flex;align-items:center;gap:8px}
-      header,nav{flex:none}
-      header{padding:13px 16px;background:var(--dark);color:white;user-select:none;touch-action:none}
-      header b{font-size:16px;white-space:nowrap}
-      header i{display:grid;place-items:center;width:32px;height:32px;background:#aaeed6;color:#113f3b;border-radius:10px;font:800 17px system-ui}
-      header span:not(.grip){font:600 11px system-ui;letter-spacing:.5px;color:#c4e7df;border:1px solid #ffffff38;border-radius:6px;padding:2px 6px}
-      header button{margin-left:auto;color:white;background:#ffffff14;line-height:1;font-size:20px;padding:6px 9px}
-      nav{border-bottom:1px solid var(--line);padding:0 13px;gap:5px}
-      nav button{flex:1;justify-content:center;gap:6px;border-radius:0;color:var(--muted);background:white;
-        border-bottom:3px solid transparent;padding:12px 0 9px;white-space:nowrap;font-size:13px}
-      nav svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
-      nav .active{color:var(--green);font-weight:700;border-color:var(--green)}
-      main{min-height:0;overflow:auto;overscroll-behavior:contain;padding:16px 17px 0;scrollbar-width:thin}
+      :is(button,summary,input,select,textarea):focus-visible,.file:focus-within{outline:2px solid #0ba48b;outline-offset:2px}
+      .row,.line,.between,header,nav,nav button,#types,#open,.toolbox,.toolbox button,summary,.caption{display:flex;align-items:center;gap:8px}
       .between{justify-content:space-between;flex-wrap:wrap;gap:5px}
-      .row>*{flex:1;min-width:0}
-      small,.hint{font-size:12px;color:var(--muted);display:block;overflow-wrap:anywhere}
-      .hint{background:#f3f7f7;border-radius:10px;padding:10px 12px}
-      #open,#go,#save,#bankSave{background:var(--green);color:white;font-weight:650}
+      .row>*,.line>input,.toolbox>button{min-width:0;flex:1}
+      .row{align-items:flex-end;gap:10px}
+      header,nav,.actions{flex:none}
+      header{height:56px;padding:0 14px 0 16px;cursor:grab;user-select:none;touch-action:none;color:white;
+        background:radial-gradient(ellipse 100% 230% at 100% -85%,#2b7767 0%,#215a5044 63%,transparent 64%),linear-gradient(115deg,#103632,#17564d)}
+      header b{font:650 16px/1.2 "Segoe UI",system-ui,sans-serif;letter-spacing:.1px;white-space:nowrap}
+      header i{display:grid;place-items:center;width:30px;height:30px;border-radius:9px;background:#a5f3d3;
+        color:#103e38;font:800 17px system-ui;letter-spacing:-.8px}
+      header small{font:500 11px system-ui;color:#c1e4db}
+      header button{margin-left:4px;background:#ffffff14;color:white;width:30px;height:30px;padding:0;font:20px/1 system-ui}
+      header button:enabled:hover{background:#ffffff27}
+      .grip{flex:none;width:10px;height:16px;background:radial-gradient(circle,currentColor 1.1px,transparent 1.4px) 0 0/5px 5px;opacity:.54}
+      header .grip{margin-left:auto}
+      header.dragging,#open.dragging{cursor:grabbing}
+      nav{padding:0 10px;gap:3px;background:white;border-bottom:1px solid var(--line)}
+      nav button{position:relative;flex:1;justify-content:center;gap:5px;padding:12px 0;border-radius:0;color:var(--muted);background:white;white-space:nowrap}
+      nav button:focus-visible{outline-offset:-3px}
+      nav .active{color:var(--brand);font-weight:700}
+      nav .active:after{content:"";position:absolute;bottom:0;left:15%;right:15%;height:3px;border-radius:4px 4px 0 0;background:var(--brand)}
+      main,main>div{display:flex;flex-direction:column;min-height:0}
+      .pane{padding:14px;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scroll-padding-block:14px}
+      .pane>*+*,fieldset>*+*{margin-top:10px}
+      .box,details,.toolbox,.hero,#log{border:1px solid var(--line);border-radius:12px;background:white;min-width:0}
+      .box,.hero{padding:13px 14px}
+      .box>*+*{margin-top:10px}
+      .caption{font-size:13px;font-weight:650;color:#254642}
+      .caption svg,summary svg{color:var(--brand)}
+      .hero{background:linear-gradient(105deg,#e5f6ef,#f1faf8);border-color:#d1eae1}
+      #overviewCourse{display:flex;align-items:center;gap:11px}
+      .heroIcon{display:grid;place-items:center;flex:none;width:38px;height:38px;border-radius:12px;color:var(--brand);background:white}
+      .heroIcon svg{width:24px;height:24px}
+      #audit{margin-left:auto;background:#ffffffbf;padding:6px 9px;flex:none}
+      #courseStatus{font-size:16px;color:#103e37}
+      #courseNote{white-space:pre-line;font-size:12px;color:#466861;margin-top:3px}
+      #overview .between{align-items:baseline}
+      #count{font-size:14px;color:var(--dark);font-weight:600}
+      #percent{font:700 21px/1 system-ui;color:var(--brand);letter-spacing:-.7px}
+      #types{gap:6px;flex-wrap:wrap;margin-top:12px}
+      #types span{border-radius:6px;color:#34615a;font-size:12px;padding:2px 8px;background:#ffffffcf}
+      progress{display:block;accent-color:var(--brand);width:100%;border:none;border-radius:6px;overflow:hidden;height:6px;margin-top:11px;background:#cce7de}
+      progress::-webkit-progress-bar{background:#cce7de}progress::-webkit-progress-value{background:var(--brand);border-radius:6px}
+      .toolbox{flex-wrap:wrap;gap:0;padding:4px}
+      .toolbox button{justify-content:center;gap:5px;min-width:78px;border-radius:7px;font-size:12px;white-space:nowrap;
+        padding:8px 4px;background:white;color:#315451}
+      .toolbox button:hover{background:#f2f9f7}.toolbox svg{width:15px;height:15px;color:var(--brand)}
+      .toolbox:not(:has(button:not([hidden]))){display:none}
+      small,.hint,#route,#courseStats,#auditNote,#draftNote,#historyList,#target{font-size:12px;color:var(--muted);display:block;line-height:1.55}
+      .foot{margin-top:10px}
+      .hint{background:var(--wash);border-radius:9px;padding:10px 12px}
+      #state,#draftNote,#courseStats{padding:0 3px;font-size:12px;color:#506766}
+      #courseStats{color:var(--muted);padding:8px 0 0;margin-top:8px;border-top:1px solid var(--line)}
+      #coursePane:has(#firstJob:not([hidden])) #firstJob{flex-basis:120px}
+      #sourceBox:not([open]) #sourceSummary{font-size:12px}
+      #target{white-space:pre-line}
+      @media(max-width:350px){.heroIcon{display:none}}
+      @media(max-width:390px){#taskTab span{font-size:12px}}
+      #target{word-break:break-word;margin-top:5px}
+      #log{max-height:min(210px,30vh);overflow:auto;scrollbar-width:thin;overscroll-behavior:contain}
+      #log button{display:block;position:relative;border-radius:0;border-bottom:1px solid var(--line);width:100%;
+        text-align:left;background:white;padding:9px 12px 9px 24px;font-size:13px;color:#934d0b;overflow-wrap:anywhere}
+      #log button:before{content:"";width:7px;height:7px;background:#e19a3f;border-radius:50%;position:absolute;left:10px;top:15px}
+      #log button.ok{color:#166257}#log button.ok:before{background:#18947c}#log button:last-child{border:0}
+      #log small{margin-top:3px;font-weight:400}
+      #retryBox{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+      #retryBox select{margin:0;flex:1;min-width:84px;font-size:12px;padding:6px}
+      #retryBox button{font-size:12px;padding:8px;white-space:nowrap;color:#814407;background:#fff0d6}
+      #queueList,#historyList{display:grid;gap:4px;max-height:170px;overflow:auto;scrollbar-width:thin;margin-top:7px}
+      #queueList button{text-align:left;font-size:12px;padding:7px 9px;overflow-wrap:anywhere}
+      #historyList{line-height:1.7}
+      #auditNote{margin-top:6px}
+      fieldset{border:none;margin:0;padding:0;min-width:0}
+      label{display:block;font-size:13px;font-weight:550}
+      label[for]{margin-bottom:5px}
+      .box>label:first-child,.box>.between:first-child label{margin-top:0}
+      input:not([type=checkbox]),select,textarea{display:block;width:100%;border:1px solid #cedbd9;
+        border-radius:8px;padding:8px 9px;font:inherit;font-size:13px;color:#1d3739;background:white;min-width:0;
+        height:37px;margin-top:4px}
+      select{cursor:pointer}
+      input:focus,select:focus,textarea:focus{border-color:var(--brand);outline:none;box-shadow:0 0 0 3px #00836e20}
+      input[type=checkbox]{appearance:none;cursor:pointer;position:relative;flex:none;width:32px;height:19px;
+        margin:0;background:#abbdbd;border-radius:14px;transition:background .15s}
+      input[type=checkbox]:before{content:"";position:absolute;top:3px;left:3px;width:13px;height:13px;
+        background:white;border-radius:100%;box-shadow:0 1px 3px #0002;transition:transform .15s}
+      input[type=checkbox]:checked{background:var(--brand)}
+      input[type=checkbox]:checked:before{transform:translateX(13px)}
+      label:has(input[type=checkbox]){display:flex;align-items:center;justify-content:space-between;gap:12px;
+        font-weight:500;min-height:35px;margin:0;line-height:1.45}
+      label input[type=checkbox]{order:1}
+      .switches{padding-block:5px}
+      label:has(input[type=checkbox])+label:has(input[type=checkbox]){border-top:1px solid #edf1f1}
+      .line button,.link,.file{font-size:12px;white-space:nowrap}
+      .line button{padding-inline:10px;margin-top:4px;height:37px}
+      .link,.file{padding:3px 0;color:var(--brand);background:none}
+      #remove,#visionOff,#bankClear{color:#a4453a}
+      #route{margin-top:4px;font-size:11px;overflow-wrap:anywhere}
+      .box .between label{margin-bottom:0}
+      .box>.line,label[for]+.line,.between+input{margin-top:0}
+      .box>small,select+small,input+small{margin-top:5px}
+      details{padding:0 13px}
+      summary{color:#233f40;font-size:13px;font-weight:600;min-height:43px;list-style:none;cursor:pointer}
+      summary::-webkit-details-marker{display:none}
+      summary:after{content:"";margin-left:auto;width:6px;height:6px;flex:none;border:solid #6c8585;
+        border-width:0 1.6px 1.6px 0;transform:rotate(45deg);margin-right:4px}
+      summary small{margin-left:auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:400}
+      summary:has(small):after{margin-left:3px}
+      details[open]>summary:after{transform:rotate(225deg)}
+      details[open]{padding-bottom:12px}
+      details[open]>summary{border-bottom:1px solid var(--line);margin-bottom:7px}
+      details>.row+*,details>small+label,details>small+.checks,details>label+small,details>input+label,details>input+.between{margin-top:9px}
+      details>.row+label:has(input){margin-top:5px}
+      .folds{padding:0 13px}
+      .folds>details{border:0;padding-inline:0;margin:0;border-radius:0}
+      .folds>details+details{border-top:1px solid var(--line)}
+      .actions{background:white;border-top:1px solid var(--line);padding:12px 14px}
+      .actions button,#searchBank,#searchAI{height:40px;font-size:14px;white-space:nowrap;padding:8px 5px}
+      .actions small{text-align:center;margin-top:6px;font-size:11.5px}
+      .actions [role=status]{margin-bottom:9px;max-height:18vh;overflow:auto;font-size:12px}
+      #feedback,#bankMsg{background:#e9f7f0;color:#065847;border-radius:8px;padding:8px 10px}
+      #feedback.bad,#bankMsg.bad{background:#fef1eb;color:#98391c}
+      #go,#save,#bankSave,#courseRun,#searchBank{background:var(--brand);color:white;font-weight:650}
+      #go{width:100%;white-space:normal;height:auto;min-height:40px}
+      #courseRun,#bankSave{flex:1.75}#save{flex:1.35}
+      #go.stop,#test.stop,#courseRun.stop{background:#ad392b;color:white}
+      #lookupDialog{width:min(408px,calc(100vw - 24px));max-height:calc(100dvh - 32px);overflow:auto;border:none;
+        border-radius:18px;background:white;padding:18px;position:fixed;inset:0;margin:auto}
+      #lookupDialog::backdrop{background:#0b292958}
+      #lookupDialog textarea{font:inherit;height:auto;resize:vertical}
+      #lookupDialog .hint{margin-top:12px;white-space:pre-wrap;max-height:30vh;overflow:auto}
+      #lookupDialog label[for]{margin-top:12px}
+      #lookupDialog .between:last-of-type{margin-top:8px}
+      #closeSearch{display:grid;place-items:center;padding:7px}
+      #selectionSearch{position:fixed;padding:6px 12px;background:var(--dark);color:white;z-index:2}
       #open{--ring:#8ff2ca;--fill:0%;gap:9px;color:#fff;background:#103d3b;border:1px solid #ffffff50;
         box-shadow:0 4px 16px #0b353637,0 1px 3px #132f3026;padding:5px 12px 5px 5px;
         border-radius:28px;cursor:grab;touch-action:none;user-select:none;white-space:nowrap}
@@ -1065,89 +1182,47 @@
       #miniState{color:#bde5db;font-size:11px;font-weight:500}
       #miniCount{font-size:14px;font-weight:700}
       .grip{flex:none;width:10px;height:16px;background:radial-gradient(circle,currentColor 1.2px,transparent 1.4px) 0 0/5px 5px;opacity:.54}
-      header{cursor:grab}header.dragging,#open.dragging{cursor:grabbing}
+
       #open:focus-visible{outline:2px solid white;outline-offset:-4px}
       @media(max-width:380px){#open:not(.idle){gap:6px;padding-right:9px}#open .grip{display:none}}
-      #overview{padding:14px;border-radius:13px;background:linear-gradient(105deg,#e8f7f1,#eff7f9)}
-      #count{font-size:16px;font-variant-numeric:tabular-nums}
-      progress{display:block;accent-color:var(--green);width:100%;border:none;border-radius:6px;overflow:hidden;height:7px;margin-top:11px;background:#d2e7e0}
-      progress::-webkit-progress-bar{background:#d2e7e0}progress::-webkit-progress-value{background:var(--green);border-radius:6px}
-      #types{flex-wrap:wrap;gap:5px;margin-top:12px}
-      #types span{padding:3px 8px;font-size:12px;font-weight:550;color:#1b6058;background:#ffffffd9;border-radius:6px}
-      #state,#feedback,#bankMsg{font-size:13px;overflow-wrap:anywhere}
-      #state{margin:12px 1px;color:#385456}
-      #feedback,#bankMsg{background:#e6f6f0;color:#065847;border-radius:9px;padding:10px;margin-top:10px}
-      #feedback.bad,#bankMsg.bad{background:#fef1eb;color:#98391c}
-      #retryBox{display:flex;align-items:center;gap:5px;margin:0 0 10px}
-      #retryBox select{margin:0;flex:1;min-width:0;font-size:12px;padding:6px}
-      #retryBox button{font-size:12px;padding:7px 9px;white-space:nowrap}
-      #log{max-height:min(205px,30vh);overflow:auto;scrollbar-width:thin;overscroll-behavior:contain;border:1px solid var(--line);border-radius:11px;margin-bottom:12px}
-      #log button{display:block;position:relative;border-radius:0;border-bottom:1px solid var(--line);width:100%;text-align:left;background:white;
-        padding:9px 12px 9px 24px;font-size:13px;overflow-wrap:anywhere;color:#834313}
-      #log button:before{content:"";width:7px;height:7px;background:#df9638;border-radius:50%;position:absolute;left:10px;top:16px}
-      #log button.ok{color:#146459}#log button.ok:before{background:#18947c}#log button:last-child{border:0}
-      #log small{margin-top:2px}#target{margin-top:10px}
-      .actions{position:sticky;bottom:0;z-index:1;padding:12px 0 14px;background:white;box-shadow:0 -6px 9px #ffffffde}
-      .actions .row{margin-top:8px}.actions [role=status]:is([hidden],:empty)+.row{margin:0}
-      .actions [role=status]{margin:0!important;max-height:20vh;overflow:auto}
-      .actions .row button{white-space:nowrap;font-size:13px;padding-inline:4px}
-      #go{width:100%;padding:11px;margin:0 0 8px;font-size:15px}
-      #go.stop,#test.stop{background:#a63d2e;color:white}
-      #remove{color:#963d30}
-      fieldset{border:none;margin:0;padding:0;min-width:0}
-      input:not([type=checkbox]),select{display:block;width:100%;border:1px solid #cbd9dc;outline:none;border-radius:9px;
-        padding:9px 10px;font:13px system-ui;color:#173940;background:#fff;min-width:0;height:39px}
-      input:focus,select:focus{border-color:var(--green);box-shadow:0 0 0 2px #e1f3ee}
-      input[type=checkbox]{accent-color:var(--green);margin:0 6px 0 0;vertical-align:-3px;width:16px;height:16px}
-      label{display:block;font-size:13px;font-weight:550;margin:11px 0 5px}
-      .line>input{flex:1}
-      .line button,.link,.file{font-size:13px;white-space:nowrap;padding-inline:5px}
-      .line button{padding-inline:10px}
-      .link,.file{padding:5px 0;color:var(--green);background:none;font-size:12px}
-      .foot{margin:10px 0 0}.checks label{font-weight:400}
-      #preset{margin-top:0}#route{margin-top:4px;font-size:11px}
-      details{margin:14px 0 10px;border-block:1px solid var(--line);padding:10px 0}
-      summary{color:var(--green);font-size:13px;font-weight:600}
-      details[open]{padding-bottom:13px}select+small,input+small{margin-top:5px}
-      nav.withCourse button{font-size:13px}nav.withCourse{padding-inline:8px;gap:3px}
-      nav.withCourse svg{display:none}
-      #courseStatus{color:#124f46;font-size:15px;overflow-wrap:anywhere}
-      #courseNote{margin-top:6px;color:#455f62;white-space:pre-line}
-      #coursePane fieldset>label{margin-top:13px}
-      #coursePane fieldset>label input{margin-right:8px}
-      #courseRun{background:var(--green);color:white;flex:1.6}
-      #courseRun.stop{background:#a63d2e}
-      #queueList,#historyList{display:grid;gap:4px;max-height:148px;overflow:auto;margin-top:6px}
-      #queueList button{text-align:left;font-size:12px;padding:6px 9px;overflow-wrap:anywhere}
-      #historyList{font-size:12px;color:var(--muted);line-height:1.6}
-      #queueTitle{color:var(--green);font-weight:650}
-      #queueBox{margin:8px 0}
-      #courseStats{line-height:1.55;margin:12px 0 0}
-      @media(max-width:340px){nav.withCourse button{font-size:12px}}
-      .permissions{display:flex;flex-wrap:wrap;gap:6px 16px;margin:11px 0 2px}
-      .permissions label{margin:0;color:#345759;font-size:13px;font-weight:500;cursor:pointer}
-      @media(max-width:420px){
+
+      @media(max-width:390px){
         section{width:calc(100vw - 20px);border-radius:15px}
-        header{padding:10px 12px}header b{font-size:15px}nav{padding:0 8px}
-        main{padding:12px 12px 0}.row{gap:5px}#overview{padding:12px}
-        input:not([type=checkbox]),select{font-size:16px;padding:7px;height:41px}
-        .actions{padding-bottom:10px}
-        .row:not(.actions){align-items:flex-end}.row label{font-size:12px}
+        header{padding-inline:12px;height:50px}
+        .pane,.actions{padding:11px}
+        .box,.hero,details{padding-inline:11px}
+        .row{gap:6px}.row label{font-size:12px}
+        .actions .row button{font-size:13px}
+        .toolbox button{gap:4px;min-width:72px}
+        nav{padding-inline:6px}
+        #lookupDialog{padding:14px}
       }
-      @media(max-width:340px){nav svg,header span{display:none}.actions .row button{font-size:12px;padding-inline:2px}}
-      @media(max-height:520px){
-        header{padding:6px 12px}nav button{padding:7px 0 5px}main{padding-top:10px}
-        .actions{padding-block:8px}#task .actions small{display:none}#go{margin:0;padding:8px}
+      @media(max-width:340px){
+        header small,nav svg,.toolbox svg{display:none}
+        .actions .row button{font-size:12px}
+        .actions small{font-size:11px}
+        #percent{font-size:18px}
+        #count{font-size:13px}
+        .toolbox button{min-width:65px}
       }
-      @media(max-height:310px){
-        header,nav{padding-block:2px}nav button{padding:3px 0}header i,header span{display:none}
-        .actions{position:static}#task .actions{position:sticky}
+      @media(max-height:530px){
+        header{height:43px}header i{width:26px;height:26px;font-size:14px}
+        nav button{padding-block:8px}
+        .pane,.actions{padding-block:9px}
+        .actions small{display:none}
+        .actions button,#go{min-height:34px;height:auto;padding-block:7px}
       }
+      @media(max-height:300px){
+        header{height:34px}nav button{padding-block:5px}header i,header small{display:none}
+        main>div{overflow:auto}.pane{overflow:visible}
+      }
+      @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+      @media(forced-colors:active){input[type=checkbox]{appearance:auto}input[type=checkbox]:before{display:none}}
     </style>
     <button id="selectionSearch" hidden>搜这题</button>
     <dialog id="lookupDialog" aria-labelledby="lookupTitle">
-      <div class="between"><b id="lookupTitle">独立搜题</b><button id="closeSearch">关闭</button></div>
-      <small class="foot">选中页面题干后点「搜这题」，或粘贴题目。仅在点击查询时发送，不会填入页面。</small>
+      <div class="between"><b id="lookupTitle">独立搜题</b><button id="closeSearch" aria-label="关闭搜题"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M6 18 18 6"/></svg></button></div>
+      <small class="foot">可直接粘贴题目，查询结果不会填入页面。</small>
       <label for="lookupType">题型</label>
       <select id="lookupType"><option value="0">单选题</option><option value="1">多选题</option><option value="3">判断题</option><option value="4">文字提问 · 仅个人 AI</option></select>
       <label for="lookupText">题干</label>
@@ -1158,7 +1233,7 @@
       <div id="lookupResult" class="hint" role="status">题库需完整题干及选项。未命中不会自动调用 AI。</div>
       <div class="row foot"><button id="searchBank">查公益题库</button><button id="searchAI">问个人 AI</button></div>
       <div class="between"><label><input type="checkbox" id="selectionOn">划词时显示搜题按钮</label><button id="lookupClear" class="link">清空</button></div>
-      <small>个人 AI 可能计费。搜索不上传答案，不存历史记录。</small>
+      <small>仅在点击查询时发送，个人 AI 可能计费。</small>
     </dialog>
     <button id="open" class="idle" title="单击展开，拖动可移动" aria-label="展开 CcのXueXiTong">
       <span id="dial"><b>Cc</b></span>
@@ -1166,158 +1241,217 @@
       <span class="grip" aria-hidden="true"></span>
     </button>
     <section hidden aria-label="CcのXueXiTong">
-      <header title="拖动标题栏可移动面板"><span class="grip" aria-hidden="true"></span><i>Cc</i><b>CcのXueXiTong</b><span>v1.8.0</span><button id="mini" title="收起面板" aria-label="收起面板">−</button></header>
+      <header title="拖动标题栏可移动面板">
+        <i>Cc</i><b>CcのXueXiTong</b><small>v1.9.0</small>
+        <span class="grip" aria-hidden="true"></span><button id="mini" title="收起面板" aria-label="收起面板">−</button>
+      </header>
       <nav aria-label="助手功能">
-        <button id="courseTab" hidden>课程学习</button>
-        <button id="taskTab"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="3"/><path d="m8 12 3 3 5-6"/></svg><span>自动答题</span></button>
-        <button id="apiTab"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4m5 0h9M3 17h9m5 0h4"/><circle cx="9.5" cy="7" r="2.5"/><circle cx="14.5" cy="17" r="2.5"/></svg>API 设置</button>
-        <button id="bankTab"><svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 4 16 4 16 0V5M4 12c0 4 16 4 16 0"/></svg>公益题库</button>
+        <button id="courseTab" title="课程学习" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5c3-1 6-1 9 1v15c-3-2-6-2-9-1z M21 5c-3-1-6-1-9 1v15c3-2 6-2 9-1z"/></svg>课程</button>
+        <button id="taskTab" title="自动答题"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5h-3a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3 M9 3h6v4H9z M8 14l3 3 5-6"/></svg><span>答题</span></button>
+        <button id="apiTab" title="API 设置"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h3m5 0h10M3 17h10m5 0h3 M11 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0M18 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0"/></svg>API</button>
+        <button id="bankTab" title="公益题库"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6a8 3.5 0 1 0 16 0A8 3.5 0 1 0 4 6M4 6v12c0 5 16 5 16 0V6M4 12c0 5 16 5 16 0"/></svg>题库</button>
       </nav>
       <main>
         <div id="coursePane" hidden>
-          <div id="overviewCourse" class="hint" role="status"><b id="courseStatus">等待开始</b><div id="courseNote">打开课程的章节学习页后点击开始。</div></div>
-          <fieldset id="courseFields">
-            <div class="row">
-              <div><label for="speed">播放速度</label><select id="speed"><option value="1">1 ×</option><option value="1.25">1.25 ×</option><option value="1.5">1.5 ×</option><option value="1.75">1.75 ×</option><option value="2">2 ×</option></select></div>
+          <div class="pane">
+            <div id="overviewCourse" class="hero" role="status">
+              <span class="heroIcon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h4l3-8 5 16 3-8h5"/></svg></span>
+              <div><b id="courseStatus">等待开始</b><div id="courseNote">进入章节后开始学习。</div></div>
+              <button class="link" id="audit">检查遗漏</button>
+            </div>
+            <div class="toolbox">
+              <button id="firstJob"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 0-16 0 8 8 0 0 0 16 0M12 2v4m0 12v4M2 12h4m12 0h4 M14 12a2 2 0 1 0-4 0 2 2 0 0 0 4 0"/></svg>首个未完成章节</button>
+              <button id="draft" hidden>暂存答案</button>
+              <button id="courseSync" hidden>同步标准答案</button>
+            </div>
+            <div id="draftNote" role="status" hidden></div>
+            <fieldset id="courseFields">
+              <div class="box switches">
+                <label><input type="checkbox" id="watchMedia">连续播放音视频</label>
+                <label><input type="checkbox" id="readDocs">自动阅读与翻页</label>
+                <label><input type="checkbox" id="solveQuiz">自动填写测验与弹题</label>
+              </div>
+              <div class="box folds">
+                <details id="playback"><summary><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M10 8l6 4-6 4z"/></svg>播放与翻页<small id="playSummary"></small></summary>
+                  <div class="row"><div><label for="speed">播放速度</label><select id="speed"><option value="1">1 ×</option><option value="1.25">1.25 ×</option><option value="1.5">1.5 ×</option><option value="1.75">1.75 ×</option><option value="2">2 ×</option></select></div>
               <div><label for="volume">音量</label><select id="volume"><option value="-1">保持原音量</option><option value="0">静音</option><option value="0.25">25%</option><option value="0.5">50%</option><option value="1">100%</option></select></div>
             </div>
             <div class="row">
               <div><label for="nextMode">学完当前页后</label><select id="nextMode"><option value="next">顺序下一节</option><option value="pending">下个未完成章节</option><option value="stay">留在本页</option></select></div>
               <div><label for="pageWait">每页停留（秒）</label><input id="pageWait" type="number" min="5" max="600" step="1"></div>
             </div>
-            <label><input type="checkbox" id="watchMedia">连续播放视频和音频</label>
-            <label><input type="checkbox" id="readDocs">自动阅读及课件翻页</label>
-            <label><input type="checkbox" id="solveQuiz">自动填写章节测验和视频弹题</label>
-            <details><summary>弹题、提醒与暂存</summary>
-              <label><input type="checkbox" id="resumePopup">弹题判分后点击「继续学习」</label>
-              <label><input type="checkbox" id="notifyCourse">需要本人验证或学习结束时发送系统通知</label>
-              <label><input type="checkbox" id="resumeVerify">本人验证窗口关闭后恢复学习</label>
-              <label><input type="checkbox" id="autoDraft">填写后调用章节测验的暂存功能</label>
-              <small>仅尝试暂存，不会提交。保存结果请以学习通页面为准。</small>
-            </details>
-            <details><summary>续学、复习与任务重试</summary>
-              <label for="studyMinutes">定时停止（分钟，0 表示不限时）</label>
+                </details>
+                <details><summary><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 16h14l-1.5-3V9a5.5 5.5 0 0 0-11 0v4zM10 20q2 2 4 0M12 2v1"/></svg>弹题、提醒与暂存</summary>
+                  <label><input type="checkbox" id="resumePopup">弹题判分后继续播放</label>
+                  <label><input type="checkbox" id="notifyCourse">验证和结束时发送通知</label>
+                  <label><input type="checkbox" id="resumeVerify">本人验证窗口关闭后继续</label>
+                  <label><input type="checkbox" id="autoDraft">自动暂存章节测验</label>
+                  <small>暂存不会提交，请核对平台保存提示。</small>
+                </details>
+                <details><summary><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 6v6l4 2"/></svg>续学、定时与重试<small id="timerSummary"></small></summary>
+                  <label for="studyMinutes">定时停止（分钟，0 表示不限时）</label>
               <input id="studyMinutes" type="number" min="0" max="1440" step="1">
-              <label><input type="checkbox" id="resumeLesson">刷新或整页切换后继续同一课程</label>
+              <label><input type="checkbox" id="resumeLesson">刷新后继续同一课程</label>
               <label><input type="checkbox" id="autoFirst">开始时定位首个未完成章节</label>
               <label><input type="checkbox" id="reviewMedia">播放已标记完成的音视频</label>
               <label><input type="checkbox" id="optionalMedia">播放标记为非任务点的音视频</label>
               <div class="row"><div><label for="taskWait">任务等待（秒）</label><input id="taskWait" type="number" min="5" max="300"></div>
               <div><label for="mediaRetry">媒体加载重试</label><select id="mediaRetry"><option value="0">关闭</option><option value="1">1 次</option><option value="2">2 次</option><option value="3">3 次</option></select></div></div>
-              <small>续学仅在当前标签页同一课程内有效，暂停后取消。播放位置以平台记录为准。</small>
-            </details>
-            <small>文字客观题优先查已开启的公益题库。未命中时调用个人 AI，可能计费。填空、简答和复杂题仅用个人 AI。</small>
-          </fieldset>
-          <details id="queueBox"><summary id="queueTitle">任务队列与学习记录</summary>
-            <div id="auditNote" role="status"></div><div id="queueList"></div>
+              <small>仅限当前标签页。暂停后取消续学。</small>
+                </details>
+              </div>
+            </fieldset>
+            <details id="queueBox"><summary><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6l1.5 1.5L8 4M12 6h9M4 12l1.5 1.5L8 10M12 12h9M4 18l1.5 1.5L8 16M12 18h9"/></svg><span id="queueTitle">任务与记录</span><small id="queueCount"></small></summary>
+              <div id="auditNote" role="status"></div><div id="queueList"></div>
             <div class="between"><b>本次记录</b><button class="link" id="clearHistory">清空记录</button></div>
-            <div id="historyList"></div>
-          </details>
-          <div class="between"><button id="audit" class="link">检查遗漏</button><button id="draft" class="link" hidden>暂存章节答案</button></div>
-          <div id="draftNote" role="status" hidden></div>
-          <div id="courseStats" class="hint"></div>
-          <div class="between"><button id="firstJob" class="link">首个未完成章节</button><button id="courseSync" class="link">同步公布的答案</button></div>
-          <div class="actions">
-            <div class="row"><button id="courseFind">定位任务</button><button id="courseRun">开始学习</button></div>
-            <small class="foot">请核对后手动提交测验。遇到验证或无法自动处理的任务会提示你。</small>
+              <div id="historyList"></div>
+              <div id="courseStats"></div>
+            </details>
           </div>
-        </div>
-        <div id="bankSettings" hidden>
-          <button class="link" id="lookupBankOpen">独立搜题 →</button>
-          <fieldset id="bankFields">
-            <label style="margin:0 0 8px"><input type="checkbox" id="bankOn">启用公益题库</label>
-            <div class="hint">单选、多选和判断题可并行查库，未命中时用个人 AI。填空、简答和复杂题只用个人 AI，不查库、不上传。</div>
-            <label for="bankUrl">题库地址</label>
-            <input type="url" id="bankUrl" placeholder="https://你的域名/bank.php" autocomplete="off" spellcheck="false">
-            <label for="bankParallel">查题并发数</label>
-            <select id="bankParallel"><option>1</option><option>2</option><option>3</option><option value="4">4 路（默认）</option><option>5</option><option>6</option><option>7</option><option>8</option></select>
-            <small>每批最多 10 题，独立于 AI 并发和间隔。</small>
-            <label for="bankGroup">共享范围</label>
-            <input id="bankGroup" placeholder="公共" maxlength="40">
-            <small>同一课程填写相同名称。此名称仅用于区分题目。</small>
-            <label><input type="checkbox" id="bankAuto">提交后自动查看详情并同步标准答案</label>
-            <small>知道地址的人均可查询和提交。共享范围只用于匹配题目。</small>
-            <div class="hint foot">只分享题型、题干、选项和已公布的标准答案。不会上传个人作答、账号、Cookie 或 AI 密钥。</div>
-            <div class="between foot"><button id="bankClear" class="link">清除本机题库设置</button></div>
-          </fieldset>
           <div class="actions">
-            <div id="bankMsg" role="status" hidden></div>
-            <div class="row"><button id="bankTest">测试题库</button><button id="bankSave">保存并返回</button></div>
+            <div class="row"><button id="courseFind" disabled>定位任务</button><button id="courseRun">开始学习</button></div>
+            <small>调用 AI 可能计费，请核对后手动提交。</small>
           </div>
         </div>
         <div id="task">
-          <div id="overview">
-            <strong id="count"></strong>
-            <progress max="1" value="0" aria-label="当前进度"></progress>
-            <div id="types"></div>
-          </div>
-          <div class="between foot"><button class="link" id="scan">重新识别题目</button><button class="link" id="lookupOpen">搜题</button><button class="link" id="locate" hidden>定位未答题</button><button class="link" id="edit">修改接口 →</button></div>
-          <div id="state" role="status">保留已有答案，只填写未答题目。</div>
-          <div id="retryBox" hidden>
-            <select id="retryPick" aria-label="选择要重试的题目"></select>
-            <button id="retryOne">重试此题</button>
-            <button id="retryAll">重试全部</button>
-          </div>
-          <div id="log" aria-label="本轮记录，点击可定位"></div>
-          <div class="hint" id="target"></div>
-          <div class="permissions">
-            <label title="选中题干或选项后按 Ctrl / ⌘ + C，也可右键复制"><input id="allowCopy" type="checkbox">允许复制题目</label>
-            <label id="pasteLine" title="截图由学习通富文本编辑器上传"><input id="allowPaste" type="checkbox">允许粘贴文字和截图</label>
+          <div class="pane">
+            <div class="hero" id="overview">
+              <div class="between"><strong id="count"></strong><b id="percent" hidden></b></div>
+              <progress max="1" value="0" aria-label="当前进度"></progress>
+              <div id="types"></div>
+            </div>
+            <div class="toolbox">
+              <button id="scan" title="重新识别题目"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H4a1 1 0 0 0-1 1v4 M16 3h4a1 1 0 0 1 1 1v4 M3 16v4a1 1 0 0 0 1 1h4 M16 21h4a1 1 0 0 0 1-1v-4 M3 12h18"/></svg>重新识别</button>
+              <button id="locate" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 0-16 0 8 8 0 0 0 16 0M12 2v4m0 12v4M2 12h4m12 0h4 M14 12a2 2 0 1 0-4 0 2 2 0 0 0 4 0"/></svg><span>定位未答题</span></button>
+              <button id="lookupOpen" title="独立搜题"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 10.5A6.5 6.5 0 1 1 4 10.5a6.5 6.5 0 1 1 13 0M15 15l6 6"/></svg>搜题</button>
+            </div>
+            <div id="state" role="status">仅填写空题，已有答案会保留。</div>
+            <div id="retryBox" hidden>
+              <select id="retryPick" aria-label="选择要重试的题目"></select>
+              <button id="retryOne">重试此题</button>
+              <button id="retryAll">重试全部</button>
+            </div>
+            <div id="log" aria-label="本轮记录，点击可定位"></div>
+            <div class="box folds">
+              <details id="sourceBox">
+                <summary><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h3m5 0h10M3 17h10m5 0h3 M11 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0M18 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0"/></svg><span id="sourceTitle">答题来源</span><small id="sourceSummary"></small></summary>
+                <div id="target"></div>
+                <button class="link" id="edit">修改接口 →</button>
+              </details>
+              <details class="permissions">
+                <summary><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 8h11v13H9zM15 5V3H4v13h2"/></svg>复制与粘贴<small id="permissionSummary"></small></summary>
+                <label title="选中题干或选项后按 Ctrl / ⌘ + C，也可右键复制"><input id="allowCopy" type="checkbox">允许复制题目</label>
+                <label id="pasteLine" title="截图由学习通富文本编辑器上传"><input id="allowPaste" type="checkbox">允许粘贴文字和截图</label>
+              </details>
+            </div>
           </div>
           <div class="actions">
             <button id="go">一键自动答题</button>
-            <small>填空、简答和复杂题仅用个人 AI，不查库、不上传。AI 可能计费，请核对后手动提交。</small>
+            <small>调用 AI 可能计费，请核对后手动提交。</small>
           </div>
         </div>
         <div id="settings" hidden>
-         <fieldset>
-          <div class="between"><label for="preset" style="margin-top:0">服务商</label><label class="file" style="margin-top:0">导入 OCS 配置<input id="file" type="file" accept=".json" hidden></label></div>
+          <div class="pane">
+            <fieldset>
+              <div class="box">
+                <div class="between"><label for="preset">服务商</label><label class="file">导入 OCS<input id="file" type="file" accept=".json" hidden></label></div>
           <select id="preset"><option value="ds">DeepSeek 官方</option><option value="custom">自定义 · OpenAI 兼容接口</option></select>
           <label for="url">API 地址</label>
           <input id="url" type="url" autocomplete="off" spellcheck="false" placeholder="https://example.com/v1">
           <small id="route"></small>
-          <div class="between"><label for="key">个人 AI Key（仅调用 AI 需要）</label><button class="link" id="remove">清除密钥</button></div>
+          <div class="between"><label for="key">API 密钥</label><button class="link" id="remove">清除密钥</button></div>
           <input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="输入密钥，不需要 Bearer">
           <label for="model">模型名称</label>
           <div class="line"><input id="model" placeholder="输入模型 ID" autocomplete="off" spellcheck="false"><button id="models">获取模型</button></div>
           <select id="choices" aria-label="可用模型" hidden></select>
-          <div class="row">
-            <div><label for="timeout">超时（秒）</label><input id="timeout" type="number" min="5" max="300"></div>
+              </div>
+              <div class="box folds">
+                <details id="advanced"><summary><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h3m5 0h10M3 17h10m5 0h3 M11 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0M18 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0"/></svg>请求与复核<small id="requestSummary"></small></summary>
+                  <div class="row"><div><label for="timeout">超时（秒）</label><input id="timeout" type="number" min="5" max="300"></div>
             <div><label for="gap">每路间隔（秒）</label><input id="gap" type="number" min="0" max="60" step="0.1"></div>
             <div><label for="parallel">并发数</label><select id="parallel"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option></select></div>
           </div>
-          <details id="visionPanel"><summary>图片题 · 独立视觉模型</summary>
-            <small>默认关闭。开启后仅向此接口发送题干、选项及对应图片，可能计费。图片不进共享题库。请使用支持图片输入的 Chat Completions 模型。</small>
+                  <label for="retries">限流重试次数</label>
+          <select id="retries"><option value="0">关闭</option><option value="1">1 次</option><option value="2">2 次</option><option value="3">3 次（默认）</option><option value="4">4 次</option><option value="5">5 次</option></select>
+          <small>遇到限流会降低并发。单次等待超过 5 分钟时暂停。</small>
+          <label for="review">客观题答案复核</label>
+          <select id="review"><option value="off">关闭 · 每题一次</option><option value="multi">仅多选题 · 两次一致才填</option><option value="all">全部客观题 · 两次一致才填</option></select>
+          <small>同一模型分两次独立作答。结果不同会留空，一致也可能出错。</small>
+          <div class="checks">
+            <label><input id="json" type="checkbox">JSON 模式</label>
+            <label><input id="fast" type="checkbox">关闭 DeepSeek 思考</label>
+          </div>
+                </details>
+                <details id="visionPanel"><summary><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v16H3z M3 17l6-6 4 4 3-3 5 5 M17 8a1 1 0 1 1-2 0 1 1 0 1 1 2 0"/></svg>图片题视觉模型<small id="visionSummary"></small></summary>
+                  <small>图片和题目只发送给视觉模型，可能计费。请使用支持图片的接口。</small>
             <label for="visionUrl">视觉 API 地址</label><input id="visionUrl" placeholder="https://example.com/v1" autocomplete="off">
             <label for="visionModel">视觉模型名称</label><input id="visionModel" placeholder="输入支持图片的模型 ID" autocomplete="off">
             <label for="visionKey">独立密钥</label><input type="password" id="visionKey" autocomplete="off">
             <div class="between"><button class="link" id="visionOff">关闭并清除</button><button id="visionSave">保存并开启视觉</button></div>
             <small id="visionStatus" role="status"></small>
-          </details>
-          <details><summary>高级设置 · 限流重试、复核与模型参数</summary>
-          <label for="retries">HTTP 429 自动重试次数</label>
-          <select id="retries"><option value="0">关闭</option><option value="1">1 次</option><option value="2">2 次</option><option value="3">3 次（默认）</option><option value="4">4 次</option><option value="5">5 次</option></select>
-          <small>答题和复核遇到限流时一起等待，本轮改为单路。优先按服务端要求等待，否则从 5 秒开始逐次翻倍。单次超过 5 分钟会暂停。</small>
-          <label for="review">客观题答案复核</label>
-          <select id="review"><option value="off">关闭 · 每题一次</option><option value="multi">仅多选题 · 两次一致才填</option><option value="all">全部客观题 · 两次一致才填</option></select>
-          <small>同一模型分两次独立作答。结果不同会留空，一致也可能出错。</small>
-          <div class="between checks">
-            <label><input id="json" type="checkbox">JSON 模式</label>
-            <label><input id="fast" type="checkbox">关闭 DeepSeek 思考</label>
+                </details>
+              </div>
+              <small>密钥只保存在油猴中。切换接口请重新填写，测试连接可能计费。</small>
+            </fieldset>
           </div>
-          </details>
-          <small>支持 Chat Completions。密钥仅保存在油猴中，切换接口请重新填写。测试会发送一道示例题，可能计费。</small>
-         </fieldset>
-         <div class="actions">
-           <div id="feedback" role="status"></div>
-           <div class="row"><button id="diag">诊断网络</button><button id="test">测试连接</button><button id="save">保存并返回</button></div>
-         </div>
+          <div class="actions">
+            <div id="feedback" role="status"></div>
+            <div class="row"><button id="diag">诊断网络</button><button id="test">测试连接</button><button id="save">保存并返回</button></div>
+          </div>
+        </div>
+        <div id="bankSettings" hidden>
+          <div class="pane">
+            <fieldset id="bankFields">
+              <div class="box">
+                <label><input type="checkbox" id="bankOn"><b class="caption"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6a8 3.5 0 1 0 16 0A8 3.5 0 1 0 4 6M4 6v12c0 5 16 5 16 0V6M4 12c0 5 16 5 16 0"/></svg>启用公益题库</b></label>
+                <small>文字单选、多选和判断题优先查库。未命中时使用个人 AI，可能计费。</small>
+              </div>
+              <div class="box">
+                <label for="bankUrl">题库地址</label>
+                <input type="url" id="bankUrl" placeholder="https://你的域名/bank.php" autocomplete="off" spellcheck="false">
+                <div class="row">
+                  <div><label for="bankGroup">共享范围</label><input id="bankGroup" placeholder="公共" maxlength="40"></div>
+                  <div><label for="bankParallel">查题并发数</label>
+            <select id="bankParallel"><option>1</option><option>2</option><option>3</option><option value="4">4 路（默认）</option><option>5</option><option>6</option><option>7</option><option>8</option></select></div>
+                </div>
+                <small>组员填写相同范围即可匹配。知道地址的人均可查询和提交。</small>
+                <label><input type="checkbox" id="bankAuto">提交后同步已公布的标准答案</label>
+              </div>
+              <details><summary><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l8 3v6c0 5-4 9-8 11-4-2-8-6-8-11V5z M8.5 11.5l2.5 2.5 4.5-5"/></svg>共享规则与本机设置</summary>
+                <small>仅同步符合条件的客观题题干、题型、选项和标准答案。主观题、图片题、个人作答与密钥不共享。每批最多查询 10 题，并发设置独立于 AI。</small>
+                <button id="bankClear" class="link foot">清除本机题库设置</button>
+              </details>
+            </fieldset>
+            <button id="lookupBankOpen" class="link">打开独立搜题 →</button>
+          </div>
+          <div class="actions">
+            <div id="bankMsg" role="status" hidden></div>
+            <div class="row"><button id="bankTest">测试题库</button><button id="bankSave">保存并返回</button></div>
+          </div>
         </div>
       </main>
     </section>`;
     document.body.append(host);
     const $=s=>ui.querySelector(s);
     const state=msg=>$('#state').textContent=msg;
+    function compactSettings(){
+      const option=id=>$(id).options[$(id).selectedIndex]?.textContent||'';
+      const minutes=$('#studyMinutes').valueAsNumber;
+      $('#timerSummary').textContent=minutes>0?minutes+' 分钟':'不限时';
+      $('#playSummary').textContent=[option('#speed'),option('#nextMode')].filter(Boolean).join(' · ');
+      const copy=$('#allowCopy').checked,paste=$('#allowPaste').checked&&!$('#pasteLine').hidden;
+      $('#permissionSummary').textContent=copy&&paste?'均已开启':copy?'复制已开':paste?'粘贴已开':'已关闭';
+      $('#requestSummary').textContent=$('#parallel').value+' 路并发 · '+(reviewNames[$('#review').value]||'不复核');
+    }
+    ui.addEventListener('change',compactSettings);
+    ui.addEventListener('toggle',e=>{
+      const fold=e.target;
+      if(!fold.matches?.('details[open]'))return;
+      const pane=fold.closest('.pane');
+      if(!pane)return;
+      const bounds=pane.getBoundingClientRect(),rect=fold.getBoundingClientRect();
+      if(rect.bottom>bounds.bottom-8)pane.scrollTop+=Math.max(0,Math.min(rect.top-bounds.top-8,rect.bottom-bounds.bottom+8));
+    },true);
     $('.permissions').hidden=summaryPage();
     $('#allowCopy').checked=allowCopy;
     $('#allowCopy').onchange=()=>{
@@ -1394,6 +1528,7 @@
       $('#visionModel').value=v?.model||'';
       $('#visionKey').value='';
       $('#visionKey').placeholder=v?'已保存，同地址留空沿用':'不复用文字模型密钥';
+      $('#visionSummary').textContent=v?'已开启':'未开启';
       $('#visionStatus').textContent=v?'已开启 · '+new URL(v.url).host+' · '+v.model:'视觉模型未启用';
     }
     visionPanel();
@@ -1438,7 +1573,7 @@
       for(const name of ['model','gap','timeout','parallel','retries','review']) $('#'+name).value=c[name];
       for(const name of ['fast','json']) $('#'+name).checked=c[name];
       $('#key').value='';
-      updateKey();
+      updateKey();compactSettings();
     }
     function draft(requireModel=true){
       const url=endpoint($('#url').value);
@@ -1462,6 +1597,7 @@
       const onlyShort=rows.length>0&&shorts===rows.length;
       const count=cls=>rows.filter(el=>el.querySelector('.mark_score .'+cls)).length;
       $('#count').textContent=shorts?'共 '+rows.length+' 题 · 简答题 '+shorts+' 题不参与共享':'共 '+rows.length+' 题 · 全对 '+count('marking_dui')+' · 部分对 '+count('marking_bandui')+' · 错 '+count('marking_cuo');
+      $('#sourceSummary').textContent=bank.enabled?'已开启':'未开启';
       $('#target').textContent=onlyShort?'本页没有可同步的客观题':bank.enabled?'共享范围 · '+bank.group:'请在「公益题库」中开启共享';
       if(!busy){
         go.disabled=testing||!rows.length||onlyShort;
@@ -1565,6 +1701,7 @@
     function refresh(){
       if(detailPage())return gradeStatus();
       if(summaryPage()){
+        $('#sourceBox').parentElement.hidden=true;
         $('#count').textContent='已提交 · 作业成绩';go.hidden=true;progress.hidden=true;
         go.nextElementSibling.textContent='开启公益题库后可自动同步已公布的标准答案。';
         return;
@@ -1587,12 +1724,17 @@
       progress.value=n;
       progress.hidden=!all.length;
       $('#locate').hidden=n===all.length;
-      $('#locate').textContent=partial?'定位漏填题':'定位未答题';
+      $('#percent').hidden=!all.length;
+      $('#percent').textContent=all.length?Math.round(n*100/all.length)+'%':'';
+      $('#locate span').textContent=partial?'定位漏填题':'定位未答题';
       renderRetries(all);
       const local=['localhost','127.0.0.1','[::1]'].includes(new URL(saved.url).hostname);
       const ai=saved.key||local?new URL(saved.url).host+' · '+saved.model+' · '+(examSingle?1:saved.parallel)+' 路并发'+(privateCount<all.length?' · '+reviewNames[saved.review]:''):'个人 AI 未配置';
+      const hasBank=bank.enabled&&(!all.length||privateCount<all.length);
+      const hasAI=saved.key||local;
+      $('#sourceSummary').textContent=hasBank?(hasAI?'题库优先 · AI 备用':'仅公益题库'):hasAI?'个人 AI':loadVision()?'仅视觉模型':'未配置';
       const source=bank.enabled?'公益题库「'+bank.group+'」'+bank.parallel+' 路':'公益题库未开启';
-      $('#target').textContent=!all.length?'请进入学习通作业、考试或测验作答页，等待题目加载。':(privateCount<all.length?source+' · ':'')+ai+(loadVision()?' · 视觉已开启':'');
+      $('#target').textContent=!all.length?'请进入学习通作业、考试或测验作答页，等待题目加载。':(privateCount<all.length?source+'\n':'')+ai+(loadVision()?' · 视觉已开启':'');
       updateMini(busy?'答题中':n===all.length?'已填完':'已答',n,all.length);
       if(!busy){
         go.disabled=testing||!empty;
@@ -1611,7 +1753,7 @@
       $('#bankTab').classList.toggle('active',api==='bank');
       $('#taskTab').classList.toggle('active',!api);
       for(const tab of ui.querySelectorAll('nav button'))tab.setAttribute('aria-pressed',String(tab.classList.contains('active')));
-      $('main').scrollTop=0;
+      compactSettings();
       refresh();
       clamp();
     }
@@ -1963,7 +2105,7 @@
           feedback('连接成功，示例题通过 · '+((Date.now()-start)/1000).toFixed(1)+' 秒。更改后请保存。');
         }
       }catch(e){feedback(e.message,true);}
-      finally{testing=false;lock();$('main').scrollTop=$('main').scrollHeight;}
+      finally{testing=false;lock();}
     }
     $('#test').onclick=()=>probe(false);
     $('#diag').onclick=()=>probe(false,true);
@@ -2573,7 +2715,8 @@
       })&&$('#queueTitle').dataset.ready)return;
       queueCache=entries;
       $('#queueTitle').dataset.ready='1';
-      $('#queueTitle').textContent=(pointsPage()?'积分课':'任务与章节')+' · 待处理 '+entries.filter(e=>!e.done).length+' / '+entries.length+'　学习记录';
+      $('#queueTitle').textContent=pointsPage()?'积分课与记录':'任务与记录';
+      $('#queueCount').textContent=entries.length?'待处理 '+entries.filter(e=>!e.done).length+' / '+entries.length:'暂无任务';
       $('#queueList').replaceChildren(...entries.map(({element,label,done},i)=>{
         const btn=document.createElement('button');
         btn.textContent=(done?'✓ ':'')+(i+1)+'. '+label;
@@ -2772,6 +2915,7 @@
       return true;
     }
     function courseUI(){
+      compactSettings();
       $('#courseRun').textContent=learning?'暂停学习':'开始学习';
       $('#courseRun').classList.toggle('stop',learning);
       $('#courseFields').disabled=learning;
@@ -2784,6 +2928,7 @@
       updateCourseStats(list().length);
     }
     function updateCourseStats(n){
+      if(learning&&stopAt)$('#timerSummary').textContent=new Date(stopAt).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false})+' 停止';
       const status=(bank.enabled?'题库「'+bank.group+'」':'题库未开启')+' · '+(saved.key?saved.model:'个人 AI 未配置')+' · 可识别 '+n+' 题'+
         (learning&&stopAt?' · '+new Date(stopAt).toLocaleTimeString('zh-CN',{hour12:false})+' 停止':'');
       if($('#courseStats').textContent!==status)$('#courseStats').textContent=status;
@@ -3141,7 +3286,8 @@
     if(detailPage()||summaryPage()){
       const detail=detailPage();
       $('#taskTab span').textContent=detail?'标准答案':'提交结果';
-      $('#edit').textContent='题库设置 →';$('#edit').onclick=()=>show('bank');
+      $('#scan').hidden=true;$('#sourceTitle').textContent='公益题库';
+      $('#edit').textContent='题库设置';$('#edit').onclick=()=>show('bank');
       if(detail){
         go.nextElementSibling.textContent='仅同步学习通公布的文字单选、多选、判断题标准答案。部分得分或答错也只取标准答案。';
         state(gradeRows().length&&gradeRows().every(gradedShort)?'本页只有简答题，未向公益题库发送数据。':'可同步本页客观题标准答案。重复题目自动去重。');

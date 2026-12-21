@@ -119,6 +119,145 @@ function media(video) {
   };
   return m;
 }
+async function verifyCourseAndSearch() {
+  const popup = mount(
+    '<video></video><div class="ans-videoquiz"><button id="videoquiz-submit" hidden>提交</button><button id="videoquiz-continue">继续学习</button></div>',
+  );
+  const player = media(popup.d.querySelector('video'));
+  let submitted = 0,
+    continued = 0;
+  popup.d.querySelector('#videoquiz-submit').onclick = () => submitted++;
+  popup.d.querySelector('#videoquiz-continue').onclick = () => continued++;
+  await popup.start();
+  await popup.advance(2);
+  assert.equal(continued, 1);
+  assert.equal(submitted, 0);
+  const reused = popup.d.querySelector('.ans-videoquiz');
+  reused.remove();
+  await popup.advance(2);
+  player.paused = true;
+  popup.d.body.append(reused);
+  await popup.advance(2);
+  assert.equal(continued, 2);
+  reused.remove();
+  await popup.advance(2);
+  assert.equal(player.paused, false);
+  const notifications = [];
+  popup.w.GM_notification = (o) => notifications.push(o.text);
+  await popup.start();
+  popup.$('#notifyCourse').checked = true;
+  await popup.start();
+  let challenge = popup.d.createElement('div');
+  challenge.className = 'faceRecognition';
+  popup.d.body.append(challenge);
+  await popup.advance(2);
+  await popup.advance(2);
+  assert.equal(player.paused, true);
+  assert.equal(notifications.length, 1);
+  challenge.remove();
+  await popup.advance(2);
+  assert.equal(player.paused, true);
+  await popup.advance(2);
+  assert.equal(player.paused, false);
+  popup.w.close();
+
+  const guard = mount(
+    '<div class="ans-videoquiz"><button id="videoquiz-submit">提交</button><button id="videoquiz-continue">继续学习</button></div>',
+  );
+  for (const b of guard.d.querySelectorAll('button')) b.onclick = () => submitted++;
+  await guard.start();
+  assert.equal(submitted, 0);
+  guard.w.close();
+
+  const catalog = mount(
+    '<div class="posCatalog_select"><span class="posCatalog_name">遗漏章节</span><input class="jobUnfinishCount" value="2"></div><div class="posCatalog_select posCatalog_active"><span class="posCatalog_name">末章</span><span class="jobUnfinishCount">0</span></div><div class="posCatalog_select"><span class="posCatalog_name">进度未加载</span></div><div data-jobid="x"><video></video></div>',
+  );
+  catalog.w.attachments = [{ jobid: 'x', isPassed: true, property: { name: '已看视频' } }];
+  const video = media(catalog.d.querySelector('video'));
+  catalog.$('#audit').click();
+  assert.match(catalog.$('#auditNote').textContent, /1 节还剩 2 项.*1 节进度未知/);
+  assert.match(catalog.$('#queueList').textContent, /已看视频.*平台已完成/);
+  catalog.$('#nextMode').value = 'pending';
+  await catalog.start();
+  await catalog.advance(7);
+  assert.equal(video.paused, true);
+  assert.match(catalog.status(), /仍有遗漏/);
+  catalog.w.close();
+
+  const draft = mount(chapter('命中草稿', 1) + chapter('命中草稿二', 2));
+  let saves = 0;
+  draft.w.noSubmit = () => {
+    saves++;
+  };
+  draft.w.btnBlueSubmit = () => submitted++;
+  draft.$('#autoDraft').checked = true;
+  await draft.start();
+  await draft.advance(4);
+  assert.equal(saves, 1, draft.status());
+  assert.match(draft.$('#draftNote').textContent, /请求暂存/);
+  assert.equal(submitted, 0);
+  draft.w.close();
+  const manual = mount(chapter('命中临时', 1));
+  manual.w.noSubmit = () => {
+    saves++;
+  };
+  await manual.start();
+  assert.equal(saves, 1);
+  manual.$('#draft').click();
+  assert.equal(saves, 2);
+  manual.w.close();
+
+  const noDraft = mount(chapter('命中非章节作业', 1), '/mooc-ans/mooc2/work/dowork');
+  noDraft.w.noSubmit = () => saves++;
+  noDraft.$('#autoDraft').checked = true;
+  await noDraft.start();
+  assert.equal(saves, 2);
+  noDraft.w.close();
+  const safety = mount('<video></video><div class="faceRecognition"></div>');
+  const safePlayer = media(safety.d.querySelector('video'));
+  safety.$('#resumeVerify').checked = false;
+  await safety.start();
+  safety.d.querySelector('.faceRecognition').remove();
+  await safety.advance(5);
+  assert.equal(safePlayer.paused, true);
+  safety.w.close();
+  const q = mount(chapter('命中搜题', 1));
+  const range = q.d.createRange();
+  range.selectNodeContents(q.d.querySelector('.clearfix'));
+  q.w.getSelection().addRange(range);
+  q.d.querySelector('.clearfix').dispatchEvent(new q.w.MouseEvent('mouseup', { bubbles: true }));
+  assert.equal(q.$('#selectionSearch').hidden, false);
+  q.$('#selectionSearch').click();
+  assert.equal(q.$('#lookupText').value, '命中搜题');
+  assert.equal(q.requests.length, 0);
+  await q.$('#searchBank').onclick();
+  assert.match(q.$('#lookupResult').textContent, /A. 甲/);
+  q.$('#lookupClear').click();
+  q.$('#lookupText').value = '普通题\nA. 甲\nB. 乙';
+  await q.$('#searchBank').onclick();
+  assert.match(q.$('#lookupResult').textContent, /未命中/);
+  assert.deepEqual(
+    q.requests.map((o) => o.op),
+    ['lookup_batch', 'lookup_batch'],
+  );
+  await q.$('#searchAI').onclick();
+  assert.match(q.$('#lookupResult').textContent, /B. 乙/);
+  assert.equal(q.d.querySelector('input:checked'), null);
+  let aborts = 0;
+  q.w.GM_xmlhttpRequest = () => ({
+    abort() {
+      aborts++;
+    },
+  });
+  const waiting = q.$('#searchBank').onclick();
+  q.$('#closeSearch').click();
+  await waiting;
+  assert.equal(aborts, 1);
+  q.w.close();
+  console.log(
+    'PASS graded popup, verification pause and resume, notification, catalog audit, chapter drafts, selection and standalone queries',
+  );
+}
 async function verifyFunctionalChanges() {
   const aiCount = (m) => m.requests.filter((r) => r.messages).length;
   const lookups = (m) => m.requests.filter((r) => r.op === 'lookup_batch').flatMap((r) => r.items).length;
@@ -254,6 +393,7 @@ async function verifyFunctionalChanges() {
 }
 
 (async () => {
+  await verifyCourseAndSearch();
   await verifyFunctionalChanges();
   const store = {},
     studyUrl = '/mycourse/studentstudy?courseId=123';
@@ -365,6 +505,92 @@ async function verifyFunctionalChanges() {
     assert.equal(m.requests.length, 1);
     m.w.close();
   }
+  const photoMatch = match
+    .replace('A 一', 'A <img src="/one.jpg?private=1">')
+    .replace('B 二', 'B <img src="/two.jpg">');
+  const paired = fresh(
+    photoMatch,
+    { answers: ['B', 'A'] },
+    {
+      init(w) {
+        w.GM_setValue('cc-vision-v1', {
+          url: 'https://vision.example/chat/completions',
+          model: 'vision',
+          key: 'own',
+        });
+        for (const img of w.document.images)
+          for (const [key, value] of Object.entries({ naturalWidth: 12, naturalHeight: 12, complete: true }))
+            Object.defineProperty(img, key, { value });
+        w.HTMLCanvasElement.prototype.getContext = () => ({ drawImage() {}, fillRect() {} });
+        w.HTMLCanvasElement.prototype.toDataURL = () => 'data:image/jpeg;base64,AAAA';
+      },
+    },
+  );
+  await paired.go();
+  assert.deepEqual(
+    [...paired.d.querySelectorAll('select')].map((el) => el.value),
+    ['B', 'A'],
+    paired.status(),
+  );
+  assert.equal(paired.requests[0].data.messages[1].content.filter((part) => part.type === 'image_url').length, 2);
+  assert.equal(paired.requests[0].auth, 'Bearer own');
+  assert.ok(!JSON.stringify(paired.requests).includes('private='));
+  paired.w.close();
+  const incomplete = fresh(photoMatch.replace('A <img src="/one.jpg?private=1">', ''), { answers: ['B', 'A'] });
+  await incomplete.go();
+  assert.equal(incomplete.requests.length, 0);
+  incomplete.w.close();
+  const pairBoxes =
+    '<div class="line_wid_half fl"><div>甲</div><div>乙</div></div><div class="line_wid_half fr"><div>A <img src="/a.jpg"></div><div>B <img src="/b.jpg"></div></div>' +
+    '<div class="line_answer"><input name="answer1"><input name="answer2"></div><div class="line_answer_ct">' +
+    '<ul class="selectBox"><li data="A"><a>A</a></li><li data="B"><a>B</a></li></ul>'.repeat(2) +
+    '</div>';
+  const alt = fresh(
+    group('11', pairBoxes),
+    { answers: ['A', 'B'] },
+    {
+      init(w) {
+        w.GM_setValue('cc-vision-v1', {
+          url: 'https://vision.example/chat/completions',
+          model: 'vision',
+          key: 'own',
+        });
+        for (const img of w.document.images)
+          for (const [key, value] of Object.entries({ naturalWidth: 12, naturalHeight: 12, complete: true }))
+            Object.defineProperty(img, key, { value });
+        w.HTMLCanvasElement.prototype.getContext = () => ({ drawImage() {}, fillRect() {} });
+        w.HTMLCanvasElement.prototype.toDataURL = () => 'data:image/jpeg;base64,AAAA';
+      },
+    },
+  );
+  const inputs = [...alt.d.querySelectorAll('.line_answer input')];
+  [...alt.d.querySelectorAll('.selectBox')].forEach((el, i) => {
+    for (const a of el.querySelectorAll('a'))
+      a.onclick = () => {
+        inputs[i].value = a.textContent;
+      };
+  });
+  await alt.go();
+  assert.deepEqual(
+    inputs.map((x) => x.value),
+    ['A', 'B'],
+    alt.status(),
+  );
+  alt.w.close();
+  for (const [id, kind] of [
+    [5, '名词解释'],
+    [6, '论述题'],
+    [7, '计算题'],
+    [9, '分录题'],
+    [10, '资料题'],
+  ]) {
+    const essay = fresh(group(id, '<div class="stem_answer"><textarea></textarea></div>'), { answer: '文字草稿' });
+    await essay.go();
+    assert.equal(essay.d.querySelector('textarea').value, '文字草稿', essay.status());
+    assert.equal(JSON.parse(essay.requests[0].data.messages[1].content).type, kind);
+    essay.w.close();
+  }
+  console.log('PASS image pairing, vision key isolation, five written question types');
   const closeBox =
     '<div class="filling_answer"><label><span class="saveSingleSelect" data="A">A</span> 甲</label><label><span class="saveSingleSelect" data="B">B</span> 乙</label></div>';
   const commonBox =

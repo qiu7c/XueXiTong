@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CcのXueXiTong
 // @namespace    local.cx.deepseek.homework
-// @version      1.6.0
+// @version      1.7.0
 // @author       cc
 // @description  学习通课程播放、阅读翻页、章节测验、作业和考试。文字客观题先查公益题库，未命中再用个人 AI，填空和简答仅用个人 AI。核对后手动提交。
 // @downloadURL  https://raw.githubusercontent.com/qiu7c/XueXiTong/main/cc-xuexitong.user.js
@@ -461,12 +461,28 @@
       (q.type==='3'?(stored===o.value||stored===o.label):stored.includes(o.label)));
     return hit.map(o=>o.label).join('')||(stored?'?':'');
   }
-  function answered(root){
+  // 保护已有作答和统计完成情况分开，部分作答既不能覆盖，也不能标为完成。
+  function answerState(root){
     const type=typeOf(root);
-    if(Object.hasOwn(complexNames,type))return groupBoxes(root,type).some((box,i)=>groupValue(root,box,i));
-    if(typeOf(root)==='2')return blankFields(root).some(el=>compact(blankValue(el))||el.querySelector(media));
-    if(isShort(root))return shortAnswered(root);
-    return !!storedAnswer(root)||!!root.querySelector(checked+',.option-result.active');
+    let values;
+    if(Object.hasOwn(complexNames,type)){
+      values=groupBoxes(root,type).map((box,i)=>groupValue(root,box,i));
+    }else if(type==='2'){
+      values=blankFields(root).map(el=>!!(compact(blankValue(el))||el.querySelector(media)));
+    }else{
+      const has=type==='4'?shortAnswered(root):!!storedAnswer(root)||!!root.querySelector(checked+',.option-result.active');
+      return has?'full':'empty';
+    }
+    if(!values.some(Boolean))return 'empty';
+    return values.every(v=>v&&v!=='?')?'full':'partial';
+  }
+  const answered=root=>answerState(root)!=='empty';
+  const complete=root=>answerState(root)==='full';
+  function completion(items){
+    const states=items.map(answerState);
+    const partial=states.filter(s=>s==='partial').length;
+    const full=states.filter(s=>s==='full').length;
+    return {full,partial,empty:items.length-full-partial};
   }
   function decode(raw,q) {
     let data;
@@ -481,6 +497,9 @@
         data={answer:content};
       }
     } catch { throw Error('响应不完整'); }
+    return validateAnswer(data,q);
+  }
+  function validateAnswer(data,q){
     if(q.slots){
       const values=data?.answers;
       if(!Array.isArray(values)||values.length!==q.slots.length||values.some((v,i)=>{
@@ -506,6 +525,21 @@
     if (result.length !== picks.length || (q.type !== '1' && picks.length !== 1))
       throw Error('选项验证未通过');
     return {result, reason:typeof data.reason === 'string' ? data.reason.slice(0,150) : ''};
+  }
+  // 缓存只存文字和选项编号，不保留旧页面控件。题型、材料、选项顺序和查库权限都必须相同。
+  function reuseKey(q){
+    if(q.personal||q.images?.length||q.payload.length>32000)return '';
+    return (privateType(q.root)?'private:':'bank:')+q.payload;
+  }
+  function saveAnswer({q,result,hit,reason,review}){
+    const data=q.options?{picks:result.map(o=>o.label)}:q.type==='4'?{answer:result}:{answers:[...result]};
+    return {data,hit,reason,review};
+  }
+  function reuseAnswer(q,saved){
+    if(!sameContent(read(q.root),q))throw Error('题目内容已变化，请重新识别');
+    const {data,hit,reason,review}=saved;
+    const {result}=validateAnswer(data,q);
+    return {q,result,hit,reason,review,reused:true};
   }
   let stopped = false, busy = false;
   const pending=new Set();
@@ -1007,6 +1041,9 @@
       #state{margin:12px 1px;color:#385456}
       #feedback,#bankMsg{background:#e6f6f0;color:#065847;border-radius:9px;padding:10px;margin-top:10px}
       #feedback.bad,#bankMsg.bad{background:#fef1eb;color:#98391c}
+      #retryBox{display:flex;align-items:center;gap:5px;margin:0 0 10px}
+      #retryBox select{margin:0;flex:1;min-width:0;font-size:12px;padding:6px}
+      #retryBox button{font-size:12px;padding:7px 9px;white-space:nowrap}
       #log{max-height:min(205px,30vh);overflow:auto;scrollbar-width:thin;overscroll-behavior:contain;border:1px solid var(--line);border-radius:11px;margin-bottom:12px}
       #log button{display:block;position:relative;border-radius:0;border-bottom:1px solid var(--line);width:100%;text-align:left;background:white;
         padding:9px 12px 9px 24px;font-size:13px;overflow-wrap:anywhere;color:#834313}
@@ -1076,7 +1113,7 @@
       <span class="grip" aria-hidden="true"></span>
     </button>
     <section hidden aria-label="CcのXueXiTong">
-      <header title="拖动标题栏可移动面板"><span class="grip" aria-hidden="true"></span><i>Cc</i><b>CcのXueXiTong</b><span>v1.6.0</span><button id="mini" title="收起面板" aria-label="收起面板">−</button></header>
+      <header title="拖动标题栏可移动面板"><span class="grip" aria-hidden="true"></span><i>Cc</i><b>CcのXueXiTong</b><span>v1.7.0</span><button id="mini" title="收起面板" aria-label="收起面板">−</button></header>
       <nav aria-label="助手功能">
         <button id="courseTab" hidden>课程学习</button>
         <button id="taskTab"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="3"/><path d="m8 12 3 3 5-6"/></svg><span>自动答题</span></button>
@@ -1099,6 +1136,8 @@
             <label><input type="checkbox" id="readDocs">自动阅读及课件翻页</label>
             <label><input type="checkbox" id="solveQuiz">自动填写章节测验和视频弹题</label>
             <details><summary>续学、复习与任务重试</summary>
+              <label for="studyMinutes">定时停止（分钟，0 表示不限时）</label>
+              <input id="studyMinutes" type="number" min="0" max="1440" step="1">
               <label><input type="checkbox" id="resumeLesson">刷新或整页切换后继续同一课程</label>
               <label><input type="checkbox" id="autoFirst">开始时定位首个未完成章节</label>
               <label><input type="checkbox" id="reviewMedia">播放已标记完成的音视频</label>
@@ -1151,6 +1190,11 @@
           </div>
           <div class="between foot"><button class="link" id="scan">重新识别题目</button><button class="link" id="locate" hidden>定位未答题</button><button class="link" id="edit">修改接口 →</button></div>
           <div id="state" role="status">保留已有答案，只填写未答题目。</div>
+          <div id="retryBox" hidden>
+            <select id="retryPick" aria-label="选择要重试的题目"></select>
+            <button id="retryOne">重试此题</button>
+            <button id="retryAll">重试全部</button>
+          </div>
           <div id="log" aria-label="本轮记录，点击可定位"></div>
           <div class="hint" id="target"></div>
           <div class="permissions">
@@ -1257,14 +1301,14 @@
       try{
         bank=$('#bankOn').checked?{...bankDraft(),syncId:crypto.randomUUID()}:{...bank,enabled:false};
         GM_setValue(bankStore,bank);
-        bankPopulate();show(false);
+        lessonMemo.clear();bankPopulate();show(false);
         state(bank.enabled?'公益题库已开启 · '+bank.parallel+' 路并发。'+(bank.auto?'提交后自动同步标准答案。':'可手动同步标准答案。'):'已关闭公益题库。');
         if(summaryPage())afterSubmit();
       }catch(e){bankMsg(e.message,true);}
     };
     $('#bankClear').onclick=()=>{
       if(busy||testing)return;
-      GM_deleteValue(bankStore);bank=loadBank();bankPopulate();refresh();
+      GM_deleteValue(bankStore);lessonMemo.clear();bank=loadBank();bankPopulate();refresh();
       bankMsg('已清除本机设置，服务器数据不变。');
     };
     $('#bankTest').onclick=async()=>{
@@ -1462,11 +1506,11 @@
         go.nextElementSibling.textContent='开启公益题库后可自动同步已公布的标准答案。';
         return;
       }
-      const all=list(),n=all.filter(answered).length;
+      const all=list(),{full:n,partial,empty}=completion(all);
       const counts={'0':0,'1':0,'2':0,'3':0,'4':0,'11':0,'14':0,'20':0};
       for(const el of all)counts[typeOf(el)]++;
-      const shorts=all.filter(privateType).length;
-      $('#count').textContent=all.length?'已答 '+n+' / '+all.length+' 题　·　剩余 '+(all.length-n)+' 题':'当前页面未识别到可作答题目';
+      const privateCount=all.filter(privateType).length;
+      $('#count').textContent=all.length?'已答 '+n+' / '+all.length+' 题　·　剩余 '+(all.length-n)+' 题'+(partial?'（其中 '+partial+' 题需补填）':''):'当前页面未识别到可作答题目';
       $('#types').replaceChildren(...Object.entries(counts).filter(([,count])=>count).map(([code,count])=>{
         const chip=document.createElement('span');
         chip.textContent=(code==='4'?'简答':code==='2'?'填空':complexNames[code]||names[code].slice(0,2))+' '+count;
@@ -1476,14 +1520,16 @@
       progress.value=n;
       progress.hidden=!all.length;
       $('#locate').hidden=n===all.length;
+      $('#locate').textContent=partial?'定位漏填题':'定位未答题';
+      renderRetries(all);
       const local=['localhost','127.0.0.1','[::1]'].includes(new URL(saved.url).hostname);
-      const ai=saved.key||local?new URL(saved.url).host+' · '+saved.model+' · '+(examSingle?1:saved.parallel)+' 路并发'+(shorts<all.length?' · '+reviewNames[saved.review]:''):'个人 AI 未配置';
+      const ai=saved.key||local?new URL(saved.url).host+' · '+saved.model+' · '+(examSingle?1:saved.parallel)+' 路并发'+(privateCount<all.length?' · '+reviewNames[saved.review]:''):'个人 AI 未配置';
       const source=bank.enabled?'公益题库「'+bank.group+'」'+bank.parallel+' 路':'公益题库未开启';
-      $('#target').textContent=!all.length?'请进入学习通作业、考试或测验作答页，等待题目加载。':(shorts<all.length?source+' · ':'')+ai+(loadVision()?' · 视觉已开启':'');
+      $('#target').textContent=!all.length?'请进入学习通作业、考试或测验作答页，等待题目加载。':(privateCount<all.length?source+' · ':'')+ai+(loadVision()?' · 视觉已开启':'');
       updateMini(busy?'答题中':n===all.length?'已填完':'已答',n,all.length);
       if(!busy){
-        go.disabled=!all.length||testing||n===all.length;
-        go.textContent=all.length&&n===all.length?'已全部填写，请核对':'一键自动答题';
+        go.disabled=testing||!empty;
+        go.textContent=all.length&&n===all.length?'已全部填写，请核对':partial&&!empty?'请手动补填剩余空格或小题':'一键自动答题';
       }
     }
     function show(api){
@@ -1585,7 +1631,13 @@
       el.scrollIntoView({block:'center',behavior:smooth?'smooth':'auto'});
       if(smooth)el.animate?.([{backgroundColor:'#d3f5e7'},{backgroundColor:'transparent'}],{duration:1600});
     }
-    $('#locate').onclick=()=>{const next=list().find(el=>!answered(el));if(next)locate(next);else refresh();};
+    $('#locate').onclick=()=>{const all=list();
+      const next=all.find(el=>answerState(el)==='partial')||all.find(el=>!answered(el));
+      if(!next)return refresh();
+      const type=typeOf(next);
+      const missing=type==='2'?blankFields(next).find(el=>!compact(blankValue(el))&&!el.querySelector(media)):
+        Object.hasOwn(complexNames,type)?groupBoxes(next,type).find((box,i)=>!groupValue(next,box,i)):null;
+      locate(missing||next);};
     $('#apiTab').onclick=$('#edit').onclick=()=>show(true);
     $('#taskTab').onclick=()=>show(false);
     $('#scan').onclick=()=>{refresh();if(detailPage()||summaryPage())return;state(list().length?'已更新题目列表。':'等待作业、考试或测验加载。');};
@@ -1615,7 +1667,7 @@
       try{
         const config=draft();
         GM_setValue(storage,config);
-        saved=config;
+        lessonMemo.clear();saved=config;
         populate(saved);
         show(false);
         state('设置已保存。'+(list().length?'只填写空题，保留已有答案。':'请打开作业作答页面。'));
@@ -1626,7 +1678,7 @@
       $('#key').value='';
       saved={...saved,key:''};
       GM_setValue(storage,saved);
-      updateKey();refresh();feedback('已清除保存的密钥。');
+      lessonMemo.clear();updateKey();refresh();feedback('已清除保存的密钥。');
     };
     $('#file').onchange=async e=>{
       const file=e.target.files[0];
@@ -1702,6 +1754,47 @@
     $('#test').onclick=()=>probe(false);
     $('#diag').onclick=()=>probe(false,true);
     $('#models').onclick=()=>probe(true);
+    const failedItems=new WeakMap(),lessonMemo=new Map();
+    function remember(key,value){
+      if(!learning||!key)return;
+      if(!lessonMemo.has(key)&&lessonMemo.size>=160)lessonMemo.delete(lessonMemo.keys().next().value);
+      lessonMemo.set(key,value);
+    }
+    function retryable(el){
+      const previous=failedItems.get(el);
+      if(!previous||answered(el))return false;
+      try{return sameContent(previous,read(el));}catch{return false;}
+    }
+    function renderRetries(all){
+      const box=$('#retryBox'),pick=$('#retryPick');
+      box.hidden=true;
+      if(busy||testing||detailPage()||summaryPage())return;
+      const previous=pick.options[pick.selectedIndex]?.targetQuestion;
+      const options=[];
+      all.forEach((el,i)=>{
+        if(!retryable(el))return;
+        const option=new Option('第 '+(i+1)+' 题',String(i));
+        option.targetQuestion=el;
+        option.selected=el===previous;
+        options.push(option);
+      });
+      if(pick.options.length!==options.length||options.some((o,i)=>pick.options[i].targetQuestion!==o.targetQuestion||pick.options[i].value!==o.value))
+        pick.replaceChildren(...options);
+      box.hidden=!options.length;
+      $('#retryAll').hidden=options.length<2;
+      $('#retryAll').textContent='重试失败项 ('+options.length+')';
+    }
+    function retryQuestions(single){
+      if(busy||testing)return;
+      const pick=$('#retryPick');
+      const current=list();
+      const scope=Array.from(single?[pick.options[pick.selectedIndex]]:pick.options,opt=>opt?.targetQuestion)
+        .filter(el=>current.includes(el)&&retryable(el));
+      if(!scope.length){refresh();state('题目已变化或已有内容，未发起重试。');return;}
+      return runAnswers(scope,'retry');
+    }
+    $('#retryOne').onclick=()=>retryQuestions(true);
+    $('#retryAll').onclick=()=>retryQuestions(false);
     function record(el,index,msg,reason='',ok=false){
       const btn=document.createElement('button');
       btn.type='button';
@@ -1722,7 +1815,7 @@
       lock();
     }
     go.onclick=()=>runAnswers();
-    async function runAnswers(scope=null){
+    async function runAnswers(scope=null,mode='normal'){
       if (busy) {
         stopped=true;
         cancelAll();
@@ -1736,11 +1829,11 @@
       }
       const config=loadConfig();
       if(Object.keys(defaults).some(k=>saved[k]!==config[k])){
-        saved=config;populate(saved);refresh();state('其他页面已更新配置，请确认后再次点击。');return;
+        lessonMemo.clear();saved=config;populate(saved);refresh();state('其他页面已更新配置，请确认后再次点击。');return;
       }
       const b=loadBank();
       if(!sameBank(b,bank)){
-        bank=b;bankPopulate();refresh();state('公益题库配置已更新，请确认后再开始。');return;
+        lessonMemo.clear();bank=b;bankPopulate();refresh();state('公益题库配置已更新，请确认后再开始。');return;
       }
       const vision=loadVision();
       const canAsk=!!config.key||['localhost','127.0.0.1','[::1]'].includes(new URL(config.url).hostname);
@@ -1749,20 +1842,34 @@
       const tasks=items.map((el,i)=>({el,index:i+1})).filter(t=>(!scope||scope.includes(t.el))&&!answered(t.el));
       refresh();
       if (!tasks.length) return state('没有可处理的空题。');
-      const choices=tasks.filter(t=>!privateType(t.el));
-      if(!canAsk&&!vision&&!choices.length){show(true);feedback('填空、简答和复杂题不查公益题库，请配置个人 AI 后再开始。',true);return;}
-      if(!canAsk&&!vision&&!b.enabled){show('bank');bankMsg('勾选启用并保存即可查客观题。填空、简答和复杂题需要个人 AI。');return;}
+      const unique=new Map();
+      for(const task of tasks){
+        const {el}=task;
+        try{
+          task.q=read(el);
+          task.key=reuseKey(task.q);
+          if(!task.key)continue;
+          if(mode==='course'&&lessonMemo.get(task.key)){
+            task.cached=lessonMemo.get(task.key);
+          }else if(unique.has(task.key)){
+            task.leader=unique.get(task.key);
+          }else unique.set(task.key,task);
+        }catch(e){task.error=e;}
+      }
+      const choices=tasks.filter(t=>!privateType(t.el)&&!t.leader&&!t.cached);
+      if(!canAsk&&!vision&&!choices.length&&!tasks.some(t=>t.cached)){show(true);feedback('填空、简答和复杂题不查公益题库，请配置个人 AI 后再开始。',true);return;}
+      if(!canAsk&&!vision&&!b.enabled&&!tasks.some(t=>t.cached)){show('bank');bankMsg('勾选启用并保存即可查客观题。填空、简答和复杂题需要个人 AI。');return;}
       const useBank=b.enabled&&choices.length>0;
       $('#log').replaceChildren();
       stopped=false;
       toggle(true);
       let ok=0,failed=0,disputed=0,halt='',sent=0,rejected=0;
-      let hits=0,retried=0,skipBank=false,unanswered=0;
-      const totals=()=>(skipBank?'题库 503 · 本轮改用个人 AI · ': '')+(useBank?'题库命中 '+hits+' 题 · AI 请求 '+sent+' 次':'已请求 '+sent+' 次')+(retried?' · 限流重试 '+retried+' 次':'')+(unanswered?' · 未配置 AI，留空 '+unanswered+' 题':'');
+      let hits=0,retried=0,skipBank=false,unanswered=0,reused=0;
+      const totals=()=>(skipBank?'题库 503 · 本轮改用个人 AI · ': '')+(useBank?'题库命中 '+hits+' 题 · AI 请求 '+sent+' 次':'已请求 '+sent+' 次')+(reused?' · 复用 '+reused+' 题':'')+(retried?' · 限流重试 '+retried+' 次':'')+(unanswered?' · 未配置 AI，留空 '+unanswered+' 题':'');
       const page=location.href;
       const width=Math.min(examSingle?1:config.parallel,tasks.length);
       const queue=[];
-      const active=()=>!stopped&&!halt;
+      const active=()=>!stopped&&!halt&&!(ownedJob&&deadlineReached());
       function current(el){
         if(active()&&(location.href!==page||!el.isConnected||!el.ownerDocument.defaultView||
             (el.ownerDocument!==document&&!courseDocuments().includes(el.ownerDocument))||isChapterResult(el)||
@@ -1781,14 +1888,15 @@
         for(const task of choices){
           if(!current(task.el))continue;
           try{
-            const q=read(task.el);
+            if(task.error)continue;
+            const q=task.q;
             if(privateType(task.el)||q.images?.length||!Object.hasOwn(names,q.type))throw Error('题型已变化，不查库');
             const length=encoder.encode(q.payload).length+1;
             if(length>60000)throw Error('题目超出查库大小限制，已留空');
             if(!batches.length||batches[batches.length-1].length>=size||bytes+length>60000){
               batches.push([]);bytes=0;
             }
-            task.q=q;bytes+=length;
+            bytes+=length;
             batches[batches.length-1].push(task);
           }catch(e){task.error=e;}
         }
@@ -1821,6 +1929,7 @@
                 }
               }
               halt=[401,422].includes(e.bankStatus)?'请先上传新版公益题库 bank.php，启用批量查题。'+e.message:e.message;
+              for(const t of batch)if(t.q&&!answered(t.el))failedItems.set(t.el,t.q);
               failed++;cancelAll();
             }
           }
@@ -1902,7 +2011,22 @@
           return job;
         };
       }
-      async function solve({el,index,q,entry,error},pause){
+      // 同一轮只有第一道相同题发请求。后续题重新绑定本题控件，独立检查并填写。
+      function solve(task,pause){
+        if(!task.leader&&!task.cached){
+          task.promise=solveFirst(task,pause);
+          return task.promise;
+        }
+        return (async()=>{
+          try{
+            const first=task.leader?await task.leader.promise:null;
+            if(!current(task.el))return null;
+            if(!task.cached&&!first?.q)return first||{error:Error('原题状态变化，请重试')};
+            return reuseAnswer(task.q,task.cached||saveAnswer(first));
+          }catch(error){return {error};}
+        })();
+      }
+      async function solveFirst({el,index,q,entry,error},pause){
         try {
           if(!current(el))return null;
           if(error)throw error;
@@ -1917,8 +2041,7 @@
           }
           if(pause && config.gap)await waitGap(config.gap);
           if(!current(el))return null;
-          if(!q)q=read(el);
-          else if(!sameContent(read(el),q))throw Error('题目已变化，请重新识别');
+          if(!sameContent(read(el),q))throw Error('题目已变化，请重新识别');
           const visual=!!q.images?.length;
           if(visual&&!vision)throw Error('请在 API 设置中单独开启视觉模型');
           if(!visual&&!canAsk)return {blank:true};
@@ -1945,6 +2068,7 @@
         }catch(e){
           if(e.fatal && active()){
             halt=e.message;
+            if(q&&!answered(el))failedItems.set(el,q);
             record(el,index,halt);
             failed++;
             cancelAll();
@@ -1958,10 +2082,11 @@
         // 有界预取。请求可以乱序完成，只有此循环能按题号操作页面。
         for(let i=0;i<width;i++)queue.push(solve(tasks[i],false));
         for(let i=0;i<tasks.length && active();i++){
-          const {el,index}=tasks[i];
+          const {el,index,key,q,leader}=tasks[i];
           const entry=await queue.shift();
+          if(q&&!stopped&&!answered(el))failedItems.set(el,q);
           if(!active())break;
-          rejected=[400,422].includes(entry?.error?.status)?rejected+1:0;
+          if(!leader)rejected=[400,422].includes(entry?.error?.status)?rejected+1:0;
           if(rejected>=3){
             failed++;
             record(el,index,entry.error.message);
@@ -1980,7 +2105,10 @@
               record(el,index,'答案分歧，已留空',entry.conflict+'，请人工核对。');
             }else{
               const labels=await fill(entry.q,entry.result);
-              const tag=entry.hit?' · 题库命中':'';
+              if(entry.reused)reused++;
+              failedItems.delete(el);
+              if(key)remember(key,saveAnswer(entry));
+              const tag=(entry.hit?' · 题库命中':'')+(entry.reused?' · 复用':'');
               record(el,index,labels+tag+(entry.review?' · 两次一致':''),entry.reason,true);
               ok++;
             }
@@ -1994,15 +2122,26 @@
       } finally {
         cancelAll();
         await Promise.allSettled(queue);
+        if(!stopped&&learning){
+          for(const {el,q,key} of tasks){
+            if(q&&key&&failedItems.get(el)===q&&!answered(el)&&!lessonMemo.get(key))remember(key,false);
+          }
+        }
         toggle(false);refresh();
         state((stopped?'已停止，请核对当前题':halt||'本轮完成')+'。'+totals()+'，已填 '+ok+' 题，分歧 '+disputed+' 题，异常 '+failed+' 题。'+(failed||disputed?'点击记录定位，核对留空题。':''));
       }
     };
     // 课程只在用户点击开始后运行。轮询只读页面状态，通过可见控件操作。
     const courseKey='cc-course-v1';
-    const courseDefaults={resumeLesson:false,autoFirst:false,reviewMedia:false,optionalMedia:false,taskWait:20,mediaRetry:'2',speed:'1',volume:'-1',pageWait:30,nextMode:'next',watchMedia:true,readDocs:true,solveQuiz:true};
+    const courseDefaults={studyMinutes:0,resumeLesson:false,autoFirst:false,reviewMedia:false,optionalMedia:false,taskWait:20,mediaRetry:'2',speed:'1',volume:'-1',pageWait:30,nextMode:'next',watchMedia:true,readDocs:true,solveQuiz:true};
     const course={...courseDefaults,...GM_getValue(courseKey,null)};
     let learning=false,courseTimer=0,courseEpoch=0,courseTarget=null;
+    let stopAt=0,deadlineTimer=0;
+    function deadlineReached(){
+      if(!learning||!stopAt||Date.now()<stopAt)return false;
+      stopCourse('定时已到','本轮学习已停止，未提交作答。');
+      return true;
+    }
     const linkedDocs=new WeakSet();
     let followed=new WeakSet();
     function trackLinks(doc){
@@ -2058,7 +2197,7 @@
     function saveSession(force=false){
       if(!topPage||!course.resumeLesson||pointsPage()||!sessionKey()||(!force&&Date.now()-lastSession<10000))return;
       lastSession=Date.now();
-      sessionPut(sessionKey(),{until:Date.now()+300000,pointRun:pointChild?.run||''});
+      sessionPut(sessionKey(),{until:Date.now()+300000,stopAt,pointRun:pointChild?.run||''});
     }
     function clearSession(){
       if(topPage)sessionPut(sessionKey(),null);
@@ -2082,9 +2221,9 @@
         info={count:0,last:now,time:el.currentTime,next:0};
         mediaRetries.set(el,info);
       }
-      if(el.currentTime!==info.time||(!el.error&&(el.paused||el.readyState>=3))){
-        info.last=now;info.time=el.currentTime;
-        if(!el.error)info.next=0;
+      // readyState 只表示缓冲状态。时间轴不动时即使缓冲充足也要检测卡顿。
+      if(!el.error&&(el.paused||el.seeking||el.currentTime!==info.time)){
+        info.last=now;info.time=el.currentTime;info.next=0;
       }
       if(!el.error&&now-info.last<Number(course.taskWait)*1000)return false;
       if(info.count>=Number(course.mediaRetry)||el.error?.code===4){
@@ -2092,9 +2231,10 @@
         return true;
       }
       if(!info.next)info.next=now+2000*2**info.count;
-      courseMessage('媒体重试','第 '+(info.count+1)+' 次 · '+Math.max(0,Math.ceil((info.next-now)/1000))+' 秒后重新加载',el);
+      courseMessage('媒体重试',(el.error?'加载异常':'播放进度停滞')+' · 第 '+(info.count+1)+' 次 · '+Math.max(0,Math.ceil((info.next-now)/1000))+' 秒后重新加载',el);
       if(now>=info.next){
         info.count++;info.next=0;info.last=now;playing=null;
+        logCourse('重新加载媒体 · 第 '+info.count+' 次');
         el.load();
       }
       return true;
@@ -2118,8 +2258,8 @@
             else add(el,'阅读课件',!!pages.get(el)?.finished);
           }
         }
-        if(questions.length)add(questions.find(x=>!answered(x))||questions[0],
-          '测验 · '+questions.filter(answered).length+' / '+questions.length+' 已填，待提交');
+        if(questions.length)add(questions.find(x=>!complete(x))||questions[0],
+          '测验 · '+questions.filter(complete).length+' / '+questions.length+' 已填，待提交');
         for(const chapter of courses()){
           const count=pendingCount(chapter);
           if(count!==null)add(chapter,(text(chapter)||'章节').slice(0,42)+(count?' · 剩余 '+count+' 项':''),count===0);
@@ -2189,7 +2329,7 @@
         if(id){
           const prev=GM_getValue(pointKey(id),null);
           if(prev?.until>now&&['open','active'].includes(prev.state))return stopCourse('已有学习窗口','请先查看另一窗口的学习进度。',entry);
-          GM_setValue(pointKey(id),{run,id,until:now+Number(course.taskWait)*1000,state:'open'});
+          GM_setValue(pointKey(id),{run,id,stopAt,until:now+Number(course.taskWait)*1000,state:'open'});
         }
         pointJob={id,run,item:next,title,start:now};
         courseMessage('正在打开积分课',title,entry);
@@ -2221,7 +2361,7 @@
       if(!pointChild&&!(course.resumeLesson&&ticket?.until>Date.now()&&!ticket.pointRun))return;
       if(!/\/mycourse\/studentstudy|\/knowledge\/cards/i.test(location.pathname))return;
       sessionPut(sessionKey(),null);
-      startCourse(true);
+      startCourse(true,pointChild?job.stopAt:ticket?.stopAt);
     }
     function courseMessage(label,note,el=null){
       if($('#courseStatus').textContent!==label||courseTarget!==el)logCourse(label+(el&&el.matches('video,audio')?'':' · '+note));
@@ -2232,6 +2372,8 @@
       if(learning&&!busy&&!/播放|核对提交|正在阅读/.test(label))updateMini(label,0,0);
     }
     function courseConfig(){
+      const minutes=$('#studyMinutes').valueAsNumber;
+      if(!Number.isInteger(minutes)||minutes<0||minutes>1440){courseMessage('请调整定时','请输入 0 到 1440 之间的整数分钟。');return false;}
       const wait=$('#taskWait').valueAsNumber;
       if(!Number.isInteger(wait)||wait<5||wait>300){courseMessage('请调整加载时间','任务等待时间为 5 到 300 秒。');return false;}
       const n=$('#pageWait').valueAsNumber;
@@ -2256,7 +2398,8 @@
       updateCourseStats(list().length);
     }
     function updateCourseStats(n){
-      const status=(bank.enabled?'题库「'+bank.group+'」':'题库未开启')+' · '+(saved.key?saved.model:'个人 AI 未配置')+' · 可识别 '+n+' 题';
+      const status=(bank.enabled?'题库「'+bank.group+'」':'题库未开启')+' · '+(saved.key?saved.model:'个人 AI 未配置')+' · 可识别 '+n+' 题'+
+        (learning&&stopAt?' · '+new Date(stopAt).toLocaleTimeString('zh-CN',{hour12:false})+' 停止':'');
       if($('#courseStats').textContent!==status)$('#courseStats').textContent=status;
     }
     function stopCourse(label,note,el=null,leaving=false){
@@ -2268,8 +2411,10 @@
         clearSession();
       }
       learning=false;
+      lessonMemo.clear();
       ++courseEpoch;
       clearTimeout(courseTimer);
+      clearTimeout(deadlineTimer);stopAt=0;
       if(ownedJob&&busy){stopped=true;cancelAll();}
       if(playing&&!playing.paused&&!playing.ended)playing.pause();
       playing=null;
@@ -2286,6 +2431,7 @@
       if(!available(el))return stopCourse('请手动切换','下一项未开放或需要手动操作。',el);
       if(visited.has(el))return stopCourse('已暂停切换','已访问过该入口，避免重复跳转。',el);
       visited.add(el);
+      lessonMemo.clear();attempted=new WeakMap();
       switchingFrom={key:activeLesson(),doc:document.querySelector('iframe')?.contentDocument};
       unitChangedAt=Date.now();
       seenWork=false;
@@ -2390,17 +2536,32 @@
         courseMessage('请手动作答','已关闭自动填写。提交测验后继续学习。',target);
         return;
       }
-      const fresh=questions.filter(el=>!answered(el)&&attempted.get(el)!==text(heading(el)));
+      const fresh=questions.filter(el=>{
+        if(answered(el))return false;
+        let token,snapshot;
+        try{
+          snapshot=read(el);
+          token=reuseKey(snapshot)||JSON.stringify([snapshot.payload,snapshot.images?.map(x=>x.url)]);
+        }catch{token='unreadable:'+text(heading(el));}
+        if(attempted.get(el)===token)return false;
+        attempted.set(el,token);
+        if(lessonMemo.get(token)===false){
+          if(snapshot)failedItems.set(el,snapshot);
+          return false;
+        }
+        return true;
+      });
       if(fresh.length){
         // 同一题本轮只触发一次。题库、个人 AI、重试、填入校验复用作业流程。
-        for(const el of fresh)attempted.set(el,text(heading(el)));
         courseMessage('正在填写测验','共 '+fresh.length+' 道未答题，可在「自动答题」查看记录。',target);
         ownedJob=true;
-        try{await runAnswers(fresh);}finally{ownedJob=false;}
+        try{await runAnswers(fresh,'course');}finally{ownedJob=false;}
         if(!learning)return;
       }
-      const blanks=questions.filter(el=>!answered(el));
-      courseMessage('等待核对提交',(blanks.length?'还有 '+blanks.length+' 道未填。请查看答题记录，手动补充。':'已填完当前可识别题目。')+'请核对并手动提交。',blanks[0]||target);
+      const {partial,empty}=completion(questions);
+      if(empty||!$('#retryBox').hidden)renderRetries(list());
+      const note=partial||empty?'空题 '+empty+' 道，部分填写 '+partial+' 道。请在「自动答题」中定位补填。':'已填完当前可识别题目。';
+      courseMessage('等待核对提交',note+'请核对并手动提交。',questions.find(el=>!complete(el))||target);
     }
     async function courseStep(){
       if(busy||testing)return;
@@ -2420,6 +2581,7 @@
         switchingFrom=null;
       }
       if(key!==unitKey){
+        lessonMemo.clear();attempted=new WeakMap();
         unitKey=key;unitChangedAt=Date.now();seenWork=false;playing=null;
         nextAt=0;followed=new WeakSet();
       }
@@ -2484,7 +2646,7 @@
       nextLesson();
     }
     async function courseCycle(epoch){
-      if(!learning||epoch!==courseEpoch)return;
+      if(!learning||epoch!==courseEpoch||deadlineReached())return;
       try{
         if(pointChild){
           const current=GM_getValue(pointKey(pointChild.id),null);
@@ -2515,16 +2677,21 @@
       first.click();first.scrollIntoView({block:'center'});
       courseMessage('已定位章节','请等待加载后点击开始学习。',first);
     };
-    function startCourse(resuming=false){
+    function startCourse(resuming=false,deadline=0){
       if(learning)return stopCourse('学习已暂停','点击开始学习可继续当前任务。');
       if(busy||testing||!courseConfig())return;
       learning=true;
+      const duration=Number(course.studyMinutes)*60000;
+      stopAt=duration?Date.now()+duration:0;
+      if(resuming&&Number.isSafeInteger(deadline)&&deadline>0)stopAt=Math.min(stopAt||deadline,deadline);
+      if(deadlineReached())return;
+      if(stopAt)deadlineTimer=setTimeout(deadlineReached,stopAt-Date.now());
       if(pointsPage()){pointPage='';pointPages=0;pointDelay=0;}
       mediaRetries=new WeakMap();switchingFrom=null;
       saveSession(true);
       logCourse(resuming?'已恢复课程学习':'开始学习');
       unitKey=activeLesson();unitChangedAt=Date.now();nextAt=0;seenWork=false;followed=new WeakSet();
-      attempted=new WeakMap();pages=new WeakMap();visited=new Set();
+      lessonMemo.clear();attempted=new WeakMap();pages=new WeakMap();visited=new Set();
       courseUI();
       if(course.autoFirst&&!resuming&&!pointsPage()){
         const first=courses().find(el=>pendingCount(el)>0&&available(el));
@@ -2536,6 +2703,7 @@
     if(courseHost){
       courseUI();
       trackLinks(document);
+      document.addEventListener('visibilitychange',deadlineReached);
       window.addEventListener('pagehide',()=>{if(learning){saveSession(true);stopCourse('学习已暂停','页面已离开。',null,true);}});
     }
     let refreshTimer;

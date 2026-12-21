@@ -119,7 +119,142 @@ function media(video) {
   };
   return m;
 }
+async function verifyFunctionalChanges() {
+  const aiCount = (m) => m.requests.filter((r) => r.messages).length;
+  const lookups = (m) => m.requests.filter((r) => r.op === 'lookup_batch').flatMap((r) => r.items).length;
+  const duo = mount(
+    chapter('相同题', 1) + chapter('相同题', 2) + chapter('命中相同题', 3) + chapter('命中相同题', 4),
+  );
+  await duo.start();
+  assert.equal(aiCount(duo), 1);
+  assert.equal(lookups(duo), 2);
+  assert.deepEqual(
+    [...duo.d.querySelectorAll(':checked')].map((x) => x.value),
+    ['B', 'B', 'A', 'A'],
+  );
+  duo.d.querySelector('.TiMu').outerHTML = chapter('相同题', 5);
+  await duo.advance(2);
+  assert.equal(duo.d.querySelector('.TiMu :checked').value, 'B');
+  assert.equal(aiCount(duo), 1);
+  assert.equal(lookups(duo), 2);
+  duo.d.querySelector('.TiMu').outerHTML = chapter('相同题', 6).replace('甲', '新选项');
+  await duo.advance(2);
+  assert.equal(aiCount(duo), 2, '不同选项不能共用答案');
+  const cur = duo.d.createElement('input');
+  cur.id = 'curChapterId';
+  cur.value = 'next';
+  duo.d.body.append(cur);
+  duo.d.querySelector('.TiMu').outerHTML = chapter('相同题', 7);
+  await duo.advance(2);
+  assert.equal(aiCount(duo), 3, '切到另一章节应清理此前的答案');
+  duo.w.close();
+
+  const partial = mount(
+    '<div class="questionLi" typename="填空题"><h3>填空测试</h3><div class="stem_answer"><input type="text" value="甲"><input type="text"></div></div>' +
+      '<div class="questionLi" typename="连线题"><h3>连线测试</h3><div class="thirdUlList"><select><option>A</option></select><select><option value="">请选择</option><option>B</option></select></div></div>',
+  );
+  await partial.start();
+  assert.equal(partial.requests.length, 0);
+  assert.match(partial.$('#courseNote').textContent, /部分填写 2 道/);
+  assert.equal(partial.$('progress').value, 0);
+  assert.equal(partial.$('#locate').hidden, false);
+  assert.equal(partial.$('#go').disabled, true);
+  const fields = partial.d.querySelectorAll('input');
+  let located = false;
+  fields[1].scrollIntoView = () => {
+    located = true;
+  };
+  partial.$('#locate').click();
+  assert.ok(located);
+  fields[1].value = '乙';
+  partial.$('#scan').click();
+  assert.equal(partial.$('progress').value, 1);
+  assert.equal(fields[0].value, '甲');
+  partial.w.close();
+
+  const failed = mount(chapter('错误一', 1) + chapter('错误二', 2) + chapter('错误三', 3) + chapter('命中四', 4));
+  const mock = failed.w.GM_xmlhttpRequest;
+  failed.w.GM_xmlhttpRequest = (req) => {
+    if (!JSON.parse(req.data).messages) return mock(req);
+    req.onload({ status: 200, responseText: '{}' });
+    return { abort() {} };
+  };
+  await failed.go();
+  assert.equal(failed.$('#retryPick').options.length, 3);
+  failed.w.GM_xmlhttpRequest = mock;
+  failed.$('#retryPick').selectedIndex = 1;
+  await failed.$('#retryOne').onclick();
+  assert.equal(aiCount(failed), 1);
+  assert.equal(failed.d.querySelector('input[name="radio2"]:checked').value, 'B');
+  failed.d.querySelector('input[name="radio1"]').click();
+  await failed.$('#retryAll').onclick();
+  assert.equal(aiCount(failed), 2, '已有作答不应再次请求');
+  assert.equal(failed.$('#retryBox').hidden, true);
+  assert.deepEqual(
+    [...failed.d.querySelectorAll(':checked')].map((x) => x.value),
+    ['A', 'B', 'B', 'A'],
+  );
+  failed.w.close();
+  console.log(
+    'PASS duplicate requests, rendering, chapter isolation, partial progress, individual and batch retry',
+  );
+
+  const stalled = mount('<video></video>');
+  const el = stalled.d.querySelector('video'),
+    play = media(el);
+  let reloads = 0;
+  el.load = () => reloads++;
+  Object.defineProperty(el, 'readyState', { value: 4 });
+  await stalled.start();
+  play.paused = true;
+  await stalled.advance(25);
+  await stalled.advance(4);
+  assert.equal(reloads, 0);
+  play.paused = false;
+  play.currentTime = 3;
+  await stalled.advance(1);
+  await stalled.advance(21);
+  play.currentTime = 4;
+  await stalled.advance(3);
+  assert.equal(reloads, 0, '恢复播放后应取消重载');
+  await stalled.advance(21);
+  await stalled.advance(3);
+  assert.equal(reloads, 1);
+  stalled.w.close();
+
+  const url = '/mycourse/studentstudy?courseId=101',
+    store = {};
+  const limited = mount('<video></video>', url, store);
+  const video = media(limited.d.querySelector('video'));
+  limited.$('#studyMinutes').value = '1';
+  limited.$('#resumeLesson').checked = true;
+  await limited.start();
+  video.currentTime = 7;
+  await limited.advance(50);
+  assert.equal(video.paused, false);
+  limited.w.dispatchEvent(new limited.w.Event('pagehide'));
+  const ticket = limited.w.sessionStorage.getItem('cc-study-16:101');
+  assert.equal(JSON.parse(ticket).stopAt, 160000);
+  limited.w.close();
+  let playback;
+  const after = mount('<video></video>', url, store, (w) => {
+    w.sessionStorage.setItem('cc-study-16:101', ticket);
+    playback = media(w.document.querySelector('video'));
+    const now = w.Date.now;
+    w.Date.now = () => now() + 50000;
+  });
+  await Promise.resolve();
+  assert.equal(playback.paused, false);
+  await after.advance(11);
+  assert.equal(playback.paused, true);
+  assert.match(after.status(), /定时已到/);
+  assert.equal(after.w.sessionStorage.getItem('cc-study-16:101'), null);
+  after.w.close();
+  console.log('PASS playback stall, manual pause, recovery and timed stop across reload');
+}
+
 (async () => {
+  await verifyFunctionalChanges();
   const store = {},
     studyUrl = '/mycourse/studentstudy?courseId=123';
   const page = mount('<video></video>', studyUrl, store);

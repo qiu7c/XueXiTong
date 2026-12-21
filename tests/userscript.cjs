@@ -1,0 +1,496 @@
+// 本地页面和模拟网络请求，不连接学习通、题库或 AI 服务。
+const fs = require('fs'),
+  assert = require('node:assert/strict'),
+  { JSDOM } = require('jsdom');
+const script = fs.readFileSync(require('node:path').join(__dirname, '..', 'cc-xuexitong.user.js'), 'utf8');
+function mount(html, path = '/mooc-ans/mycourse/studentstudy', store = {}, init = () => {}) {
+  const w = new JSDOM('<body>' + html, { runScripts: 'outside-only', url: 'https://mooc1.chaoxing.com' + path })
+    .window;
+  const d = w.document,
+    requests = [],
+    attach = w.Element.prototype.attachShadow,
+    timers = new Map();
+  let ui,
+    n = 0,
+    now = 100000;
+  w.Date.now = () => now;
+  const nat = w.setTimeout.bind(w);
+  w.setTimeout = (fn, ms, ...args) => {
+    if (ms === 1300) {
+      timers.set(--n, fn);
+      return n;
+    }
+    return nat(fn, ms < 5000 ? 1 : ms, ...args);
+  };
+  const clear = w.clearTimeout.bind(w);
+  w.clearTimeout = (id) => (id < 0 ? timers.delete(id) : clear(id));
+  const advance = async (sec) => {
+    now += sec * 1000;
+    const jobs = [...timers.values()];
+    timers.clear();
+    for (let fn of jobs) await fn();
+  };
+  w.Element.prototype.attachShadow = function (o) {
+    return (ui = attach.call(this, o));
+  };
+  w.Element.prototype.scrollIntoView = function () {};
+  const $ = (s) => ui.querySelector(s);
+  w.TextEncoder = TextEncoder;
+  w.GM_setValue = (k, v) => {
+    store[k] = structuredClone(v);
+  };
+  w.GM_deleteValue = (k) => delete store[k];
+  w.GM_getValue = (k, v) =>
+    k in store
+      ? structuredClone(store[k])
+      : k.includes('bank-v1')
+        ? { enabled: true }
+        : k.includes('ai-v1')
+          ? { key: 'mock', gap: 0 }
+          : v;
+  w.GM_xmlhttpRequest = (r) => {
+    const data = JSON.parse(r.data);
+    requests.push(data);
+    let res;
+    if (data.op === 'lookup_batch')
+      res = {
+        protocol: 2,
+        state: 'batch',
+        results: data.items.map((q) =>
+          q.question.includes('命中')
+            ? { state: 'hit', source: 'rightAnswerContent', picks: ['A'] }
+            : { state: 'miss' },
+        ),
+      };
+    else if (data.op === 'publish')
+      res = { state: 'published', protocol: 2, results: data.items.map(() => 'saved') };
+    else
+      res = {
+        choices: [
+          {
+            message: {
+              content: JSON.stringify(
+                JSON.parse(data.messages[1].content).type === '填空题'
+                  ? { answers: ['甲', '乙'] }
+                  : { picks: ['B'] },
+              ),
+            },
+          },
+        ],
+      };
+    nat(() => r.onload({ status: 200, responseText: JSON.stringify(res) }), 2);
+    return { abort() {} };
+  };
+  init(w);
+  w.eval(script);
+  return {
+    w,
+    d,
+    requests,
+    $,
+    advance,
+    start: () => $('#courseRun').onclick(),
+    go: () => $('#go').onclick(),
+    status: () => $('#state').textContent + ' ' + $('#courseStatus').textContent + ' ' + $('#log').textContent,
+  };
+}
+function chapter(title, i) {
+  return (
+    '<div class="TiMu"><div class="Zy_TItle"><div class="clearfix">【单选题】' +
+    title +
+    '</div></div><input id="answertype' +
+    i +
+    '" value="0"><ul><li><label class="before"><input name="radio' +
+    i +
+    '" type="radio" value="A">A</label><div class="after">甲</div></li><li><label class="before"><input name="radio' +
+    i +
+    '" type="radio" value="B">B</label><div class="after">乙</div></li></ul></div>'
+  );
+}
+function media(video) {
+  const m = { paused: true, ended: false, currentTime: 2, duration: 30 };
+  for (let key of Object.keys(m)) Object.defineProperty(video, key, { get: () => m[key] });
+  video.play = () => {
+    m.paused = false;
+    return Promise.resolve();
+  };
+  video.pause = () => {
+    m.paused = true;
+  };
+  return m;
+}
+(async () => {
+  const store = {},
+    studyUrl = '/mycourse/studentstudy?courseId=123';
+  const page = mount('<video></video>', studyUrl, store);
+  media(page.d.querySelector('video'));
+  page.$('#resumeLesson').checked = true;
+  await page.start();
+  assert.ok(page.$('#queueList').children.length);
+  page.w.dispatchEvent(new page.w.Event('pagehide'));
+  const ticket = page.w.sessionStorage.getItem('cc-study-16:123');
+  assert.ok(ticket);
+  page.w.close();
+  let reloadState;
+  const reload = mount('<video></video>', studyUrl, store, (w) => {
+    w.sessionStorage.setItem('cc-study-16:123', ticket);
+    reloadState = media(w.document.querySelector('video'));
+  });
+  await reload.advance(2);
+  assert.equal(reloadState.paused, false, reload.status());
+  await reload.start();
+  assert.equal(reloadState.paused, true);
+  assert.equal(reload.w.sessionStorage.getItem('cc-study-16:123'), null);
+  assert.match(reload.$('#historyList').textContent, /已恢复/);
+  reload.w.close();
+  const retry = mount('<video></video>'),
+    movie = retry.d.querySelector('video');
+  media(movie);
+  let loads = 0;
+  Object.defineProperty(movie, 'error', { get: () => ({ code: 2 }) });
+  movie.load = () => loads++;
+  await retry.start();
+  await retry.advance(3);
+  await retry.advance(1);
+  await retry.advance(5);
+  await retry.advance(1);
+  assert.equal(loads, 2, retry.status());
+  assert.match(retry.status(), /加载失败/);
+  retry.w.close();
+  const points =
+    '<ul id="knowledgeList"><li class="list" data-course-id="100"><div class="book-name">已学</div><b class="finished"></b></li><li class="list" data-course-id="123"><div class="book-name">数学</div></li><li class="list" data-course-id="456"><div class="book-name">体育</div></li></ul>';
+  const groupStore = {};
+  const queue = mount(points, '/plaza/knowledge-all', groupStore);
+  const clicked = [];
+  for (const link of queue.d.querySelectorAll('.book-name')) link.onclick = () => clicked.push(link.textContent);
+  await queue.start();
+  assert.deepEqual(clicked, ['数学'], queue.status());
+  const child = mount(
+    '<div class="posCatalog_active"><input class="jobUnfinishCount" value="0"><button onclick="getTeacherAjax()">首节</button></div>',
+    studyUrl,
+    groupStore,
+  );
+  await Promise.resolve();
+  await child.advance(6);
+  await queue.advance(7);
+  assert.deepEqual(clicked, ['数学']);
+  await queue.advance(4);
+  assert.deepEqual(clicked, ['数学', '体育'], queue.status() + child.status());
+  await queue.advance(30);
+  assert.match(queue.status(), /未收到进度/);
+  assert.equal(groupStore['cc-point-16:456'], undefined);
+  child.w.close();
+  queue.w.close();
+  const limitStore = {};
+  const limit = mount(points, '/plaza/knowledge-all', limitStore);
+  await limit.start();
+  const limitPage = mount('', '/nodedetailcontroller/visitnodedetail?courseId=123', limitStore);
+  await limit.advance(1);
+  assert.match(limit.status(), /当日积分已满/);
+  limitPage.w.close();
+  limit.w.close();
+  console.log('PASS resume and pause, queue, bounded media retries, points handoff, blocked/timeout, daily limit');
+  const fresh = (html, answer, options = {}) => {
+    const m = mount(html, '/mooc2/exam/preview', {}, options.init);
+    m.w.GM_xmlhttpRequest = (r) => {
+      const data = JSON.parse(r.data);
+      m.requests.push({ data, url: r.url, auth: r.headers.Authorization });
+      assert.ok(data.messages, '私人题目不应访问题库');
+      r.onload({
+        status: 200,
+        responseText: JSON.stringify({ choices: [{ message: { content: JSON.stringify(answer) } }] }),
+      });
+      return { abort() {} };
+    };
+    return m;
+  };
+  const box =
+    '<select class="dept_select"><option value="">请选择</option><option>A</option><option>B</option></select>';
+  const group = (code, html) =>
+    '<div class="questionLi"><h3>测试选择题</h3><input type="hidden" name="type123" value="' +
+    code +
+    '">' +
+    html +
+    '</div>';
+  const match = group(
+    '11',
+    '<ul class="firstUlList"><li>2</li><li>1</li></ul><ul class="secondUlList"><li>A 一</li><li>B 二</li></ul><div class="thirdUlList">' +
+      box +
+      box +
+      '</div>',
+  );
+  for (const ans of [['B', 'A'], ['B'], ['A', 'D']]) {
+    const m = fresh(match, { answers: ans });
+    await m.go();
+    assert.deepEqual(
+      [...m.d.querySelectorAll('select')].map((e) => e.value),
+      ans[0] === 'B' && ans[1] === 'A' ? ans : ['', ''],
+      m.status(),
+    );
+    assert.equal(m.requests.length, 1);
+    m.w.close();
+  }
+  const closeBox =
+    '<div class="filling_answer"><label><span class="saveSingleSelect" data="A">A</span> 甲</label><label><span class="saveSingleSelect" data="B">B</span> 乙</label></div>';
+  const commonBox =
+    '<div class="commonItem"><div class="commonTitle">选择一</div><div class="B-answerCon"><label><span class="num_option">A</span></label><label><span class="num_option">B</span></label></div></div>';
+  for (const html of [
+    group('14', closeBox.repeat(2)),
+    group(
+      '20',
+      '<div class="commonTm"><ul class="mark_letter"><li>A 甲</li><li>B 乙</li></ul>' +
+        commonBox.repeat(2) +
+        '</div>',
+    ),
+  ]) {
+    const m = fresh(html, { answers: ['B', 'A'] });
+    for (const el of m.d.querySelectorAll('span')) el.onclick = () => el.classList.add('check_answer');
+    await m.go();
+    assert.deepEqual(
+      [...m.d.querySelectorAll('.check_answer')].map((e) => e.textContent),
+      ['B', 'A'],
+      m.status(),
+    );
+    await m.go();
+    assert.equal(m.requests.length, 1);
+    m.w.close();
+  }
+  const pic = group(
+    '0',
+    '<div class="answerBg"><span class="num_option">A</span><span class="answer_p"><img src="/test.jpg?secret=test"></span></div><div class="answerBg"><span class="num_option">B</span><span class="answer_p">乙</span></div>',
+  );
+  const visual = fresh(pic, { picks: ['A'] });
+  const img = visual.d.querySelector('img');
+  for (const [k, value] of Object.entries({ naturalWidth: 20, naturalHeight: 20, complete: true }))
+    Object.defineProperty(img, k, { value });
+  visual.w.HTMLCanvasElement.prototype.getContext = () => ({ drawImage() {}, fillRect() {} });
+  visual.w.HTMLCanvasElement.prototype.toDataURL = () => 'data:image/jpeg;base64,AAAA';
+  for (const row of visual.d.querySelectorAll('.answerBg')) row.onclick = () => row.classList.add('check_answer');
+  await visual.go();
+  assert.equal(visual.requests.length, 0, visual.status());
+  visual.$('#visionUrl').value = 'https://image.example/v1';
+  visual.$('#visionUrl').oninput();
+  visual.$('#visionKey').value = 'vision-test';
+  visual.$('#visionModel').value = 'vModel';
+  visual.$('#visionSave').click();
+  await visual.go();
+  assert.equal(visual.requests.length, 1, visual.status());
+  const req = visual.requests[0];
+  assert.equal(req.auth, 'Bearer vision-test');
+  assert.equal(req.url, 'https://image.example/v1/chat/completions');
+  assert.equal(req.data.model, 'vModel');
+  assert.equal(req.data.messages[1].content[2].type, 'image_url');
+  assert.ok(!JSON.stringify(req.data).includes('secret'));
+  assert.ok(visual.d.querySelector('.check_answer'));
+  visual.w.close();
+  console.log('PASS grouped questions, invalid response, isolated image model, no raw source URL');
+  const c = mount('<iframe></iframe>'),
+    doc = c.d.querySelector('iframe').contentDocument;
+  doc.body.innerHTML = chapter('命中', 1) + chapter('缺失', 2) + '<button type="submit">提交</button>';
+  let submitted = false;
+  doc.querySelector('button').onclick = () => (submitted = true);
+  await c.start();
+  assert.deepEqual(
+    [...doc.querySelectorAll('input:checked')].map((e) => e.value),
+    ['A', 'B'],
+  );
+  assert.equal(c.requests.filter((r) => r.messages).length, 1);
+  assert.equal(c.requests.filter((r) => r.op === 'publish').length, 0);
+  assert.equal(c.requests.filter((r) => r.op === 'lookup_batch').flatMap((r) => r.items).length, 2);
+  const len = c.requests.length;
+  await c.advance(3);
+  assert.equal(c.requests.length, len);
+  assert.ok(!submitted);
+  doc.body.innerHTML =
+    chapter('命中', 1).replace(
+      '</ul>',
+      '</ul><div class="Py_answer"><span>我的答案：B</span><span>正确答案：A</span></div>',
+    ) + chapter('缺失', 2).replace('</ul>', '</ul><div class="Py_answer"><span>我的答案：B</span></div>');
+  await c.advance(2);
+  const pub = c.requests.find((r) => r.op === 'publish');
+  assert.equal(pub.items.length, 1);
+  assert.equal(pub.items[0].rightAnswerContent, 'A');
+  await c.advance(3);
+  assert.equal(c.requests.filter((r) => r.op === 'publish').length, 1);
+  c.w.close();
+  const v = mount(
+    '<video></video><audio></audio><div class="posCatalog_active"><input class="jobUnfinishCount" value="0"><button onclick="getTeacherAjax()">第一节</button></div><button id="next" onclick="getTeacherAjax()">第二节</button>',
+  );
+  const video = media(v.d.querySelector('video')),
+    audio = media(v.d.querySelector('audio'));
+  let jumps = 0;
+  v.d.querySelector('#next').onclick = () => jumps++;
+  v.$('#speed').value = '1.5';
+  await v.start();
+  assert.equal(video.paused, false);
+  assert.equal(v.d.querySelector('video').playbackRate, 1.5);
+  video.ended = true;
+  video.paused = true;
+  await v.advance(2);
+  assert.equal(audio.paused, false);
+  audio.ended = true;
+  audio.paused = true;
+  await v.advance(2);
+  await v.advance(6);
+  assert.equal(jumps, 1);
+  v.w.close();
+  const p = mount(
+    '<div class="swiper-container"><div class="swiper-slide swiper-slide-active"></div><div class="swiper-slide"></div><button class="swiper-button-next"></button></div>',
+  );
+  p.d.querySelector('button').onclick = () =>
+    p.d.querySelectorAll('.swiper-slide').forEach((el) => el.classList.toggle('swiper-slide-active'));
+  p.$('#pageWait').value = 5;
+  await p.start();
+  await p.advance(6);
+  assert.ok(p.d.querySelectorAll('.swiper-slide')[1].classList.contains('swiper-slide-active'));
+  await p.start();
+  p.w.close();
+  const vq = mount(
+    '<video></video><div class="ans-videoquiz"><div class="tkItem_title">命中弹题</div><div class="ans-videoquiz-opt"><label><input type="radio" name="q">A. 甲</label><label><input type="radio" name="q">B. 乙</label></div><button id="videoquiz-submit">提交</button></div>',
+  );
+  const vm = media(vq.d.querySelector('video'));
+  await vq.start();
+  assert.ok(vq.d.querySelector('input').checked, vq.status());
+  assert.ok(vm.paused);
+  vq.w.close();
+  const face = mount('<div class="chapterVideoFaceMaskDiv"></div><video></video>');
+  const blocked = media(face.d.querySelector('video'));
+  await face.start();
+  assert.ok(blocked.paused);
+  assert.match(face.status(), /本人验证/);
+  face.w.close();
+  const opts =
+    '<input type="hidden" name="type123" value="0"><div class="stem_answer"><div class="answerBg"><span class="num_option">A</span><span class="answer_p">苹果</span></div><div class="answerBg"><span class="num_option">B</span><span class="answer_p">雪梨</span></div></div>';
+  for (const mode of ['preview', 'test/reVersionTestStartNew']) {
+    const exam = mount(
+      '<div class="questionLi">' +
+        (mode === 'preview'
+          ? '<h3>1. (单选题, 2分)</h3><p>命中整卷</p>'
+          : '<div class="splitS-left"><h3 class="mark_name">逐题</h3></div>') +
+        opts +
+        '</div>',
+      '/exam-ans/exam/' + mode,
+    );
+    for (const row of exam.d.querySelectorAll('.answerBg'))
+      row.onclick = () => row.classList.add('check_answer_01');
+    await exam.go();
+    assert.equal(exam.d.querySelector('.check_answer_01 .num_option').textContent, mode === 'preview' ? 'A' : 'B');
+    exam.w.close();
+  }
+  const mobile = mount(
+    '<div class="question-item single-choice"><div class="question-name"><span class="html-content-box">命中随堂</span></div><div class="option-result">甲</div><div class="option-result">乙</div></div>',
+    '/page/quiz/stu/answerQuestion2',
+  );
+  mobile.d.querySelector('.option-result').onclick = (e) => e.target.classList.add('active');
+  await mobile.start();
+  assert.ok(mobile.d.querySelector('.active'), mobile.status());
+  mobile.w.close();
+  const blank = mount(
+    '<div class="questionLi" typename="填空题"><h3>填空测试</h3><div class="stem_answer"><input type="text"><input type="text"></div></div>',
+    '/mooc2/exam/preview',
+  );
+  await blank.go();
+  assert.deepEqual(
+    [...blank.d.querySelectorAll('.stem_answer input')].map((el) => el.value),
+    ['甲', '乙'],
+    blank.status(),
+  );
+  assert.equal(blank.requests.length, 1);
+  assert.ok(blank.requests[0].messages);
+  blank.w.close();
+  const edit = mount(
+    '<div class="questionLi"><h3>填空新版</h3><input type="hidden" name="type77" value="4"><div class="stem_answer"><div class="InpDIV" contenteditable="true"></div><div class="InpDIV" contenteditable="true"></div></div></div>',
+    '/exam-ans/exam/test/reVersionTestStartNew',
+  );
+  await edit.go();
+  assert.deepEqual(
+    [...edit.d.querySelectorAll('.InpDIV')].map((el) => el.textContent),
+    ['甲', '乙'],
+    edit.status(),
+  );
+  assert.equal(edit.requests.length, 1);
+  await edit.go();
+  assert.equal(edit.requests.length, 1);
+  edit.w.close();
+  for (const mutation of ['next', 'manual', 'hidden', 'newTitle']) {
+    const flip = mount(
+      '<div class="questionLi"><h3>第一题</h3>' + opts + '</div>',
+      '/exam-ans/exam/test/reVersionTestStartNew',
+    );
+    let writes = 0;
+    for (const row of flip.d.querySelectorAll('.answerBg'))
+      row.onclick = () => {
+        writes++;
+        row.classList.add('check_answer_01');
+      };
+    const base = flip.w.GM_xmlhttpRequest;
+    flip.w.GM_xmlhttpRequest = (req) => {
+      const out = base(req);
+      if (JSON.parse(req.data).messages) {
+        const root = flip.d.querySelector('.questionLi');
+        if (mutation === 'next') root.replaceWith(root.cloneNode(true));
+        if (mutation === 'manual') root.querySelector('.answerBg').classList.add('check_answer_01');
+        if (mutation === 'hidden') root.style.display = 'none';
+        if (mutation === 'newTitle') root.querySelector('h3').textContent = '下一题';
+      }
+      return out;
+    };
+    await flip.go();
+    assert.equal(flip.requests.length, 2, flip.status());
+    assert.equal(writes, 0, mutation + ' ' + flip.status());
+    flip.w.close();
+  }
+  const outer = mount('<iframe src="/mooc2/exam/preview"></iframe>'),
+    nested = outer.d.querySelector('iframe').contentDocument;
+  nested.open();
+  nested.write('<body><div class="questionLi"><h3>命中整卷</h3>' + opts + '</div></body>');
+  nested.close();
+  await outer.start();
+  assert.equal(outer.requests.length, 0, '课程页不可操作考试');
+  outer.w.close();
+  const singles = mount(
+    ['命中一', '命中二']
+      .map((q, i) => '<div class="questionLi" ' + (i ? 'hidden' : '') + '><h3>' + q + '</h3>' + opts + '</div>')
+      .join(''),
+    '/mooc-ans/exam/test/reVersionTestStartNew',
+  );
+  for (const row of singles.d.querySelectorAll('.answerBg'))
+    row.onclick = () => row.classList.add('check_answer_01');
+  await singles.go();
+  assert.equal(singles.d.querySelectorAll('.check_answer_01').length, 1);
+  assert.equal(singles.requests.length, 1);
+  const [a, b] = singles.d.querySelectorAll('.questionLi');
+  a.hidden = true;
+  b.hidden = false;
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(singles.$('#log').textContent, '');
+  assert.equal(singles.$('#go').disabled, false);
+  await singles.go();
+  assert.equal(singles.d.querySelectorAll('.check_answer_01').length, 2);
+  singles.w.close();
+  const reading = mount(
+    '<div class="questionLi"><input name="type1" value="15" type="hidden"><h3>文章段落</h3><div class="readComprehensionQues"><div class="readingItem1" qtype="0"><div class="reader_answer_tit">命中小题</div>' +
+      opts +
+      '</div></div></div>',
+    '/mooc2/exam/preview',
+  );
+  for (const row of reading.d.querySelectorAll('.answerBg'))
+    row.onclick = () => row.classList.add('check_answer_01');
+  await reading.go();
+  assert.equal(
+    JSON.parse(reading.requests[0].messages[1].content).question,
+    '文章段落 命中小题',
+    reading.status(),
+  );
+  assert.ok(reading.d.querySelector('.check_answer_01'));
+  reading.w.close();
+  console.log(
+    'PASS exam switch, manual selection, hidden, new title, exam iframe isolation, input + contenteditable multiple blanks',
+  );
+  console.log(
+    'PASS iframe quiz bank + AI, no submit, official-only sync, playback, next chapter, timed slide, pop quiz, pause on verification, both exam layouts and mobile',
+  );
+})().catch((e) => {
+  console.error(e);
+  process.exitCode = 1;
+});

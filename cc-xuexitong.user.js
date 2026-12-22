@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CcのXueXiTong
 // @namespace    local.cx.deepseek.homework
-// @version      1.9.3
+// @version      1.9.4
 // @author       cc
 // @description  学习通课程播放、阅读翻页、章节测验、作业和考试。文字客观题先查公益题库，未命中再用个人 AI，填空和简答仅用个人 AI。核对后手动提交。
 // @downloadURL  https://raw.githubusercontent.com/qiu7c/XueXiTong/main/cc-xuexitong.user.js
@@ -663,6 +663,36 @@
     const body=control&&!(clickable&&row.contains(clickable))?control:content;
     return {row,label,value,body,answer};
   }
+  // 章节题可能由整行处理点击，左侧 input 只显示选中状态。批改页只读文字，不解析点击目标。
+  function optionTarget(root,{row,label,body}){
+    const fail=reason=>{throw Error('选项 '+label+' · '+reason);};
+    if((examPage||courseHost)&&!visible(row))fail('选项行不可见，请等待加载');
+    const locked='[disabled],[aria-disabled="true"],[aria-readonly="true"],[inert],.disabled';
+    if(row.closest(locked))fail('选项行已禁用，已跳过');
+    const control=row.control||row.querySelector(native);
+    const content=optionContent(row);
+    const chapter=!examPage&&root.closest('.TiMu')&&row.matches('li')&&
+      content.matches('.after,label:not(.before)');
+    const blocked=control?.matches(':disabled,[aria-disabled="true"],[inert]');
+    if(chapter){
+      if(!visible(content))fail('选项文字不可见，请等待加载');
+      if(content.closest(locked))fail('选项文字已禁用，已跳过');
+      // 只使用页面本身提供的独立选项入口，不修改 disabled，也不重复点击。
+      const interactive=row.matches('[role="radio"],[role="checkbox"],[aria-checked],[onclick]')||
+        content.matches('[onclick],[role="radio"],[role="checkbox"],[aria-checked]')||
+        typeof row.onclick==='function'||typeof content.onclick==='function';
+      if(interactive&&(!blocked||(!content.contains(control)&&!control.contains(content)))){
+        if(row.ownerDocument.defaultView.getComputedStyle(content).pointerEvents==='none'){
+          if(row.ownerDocument.defaultView.getComputedStyle(row).pointerEvents==='none')fail('选项行不可点击');
+          return row;
+        }
+        return content;
+      }
+    }
+    if(blocked)fail('选择控件已禁用，未找到可用的选项入口');
+    if(body.closest(locked))fail('点击区域已禁用，已跳过');
+    return body;
+  }
   function read(root) {
     if(!root.isConnected)throw Error('题目已刷新');
     const type=typeOf(root);
@@ -683,9 +713,11 @@
     const controls=root.querySelectorAll(native);
     if(controls.length&&(controls.length!==rows.length||rows.some(row=>!row.control&&!row.querySelector(native))))
       throw Error('控件和选项数量不一致，请人工核对');
-    if(rows.some(row=>((examPage||courseHost)&&!visible(row))||row.matches('[disabled],[aria-disabled="true"]')||row.control?.disabled||row.querySelector('input:disabled')))
-      throw Error('选项已锁定');
-    const options=rows.map((row,index)=>readOption(row,index,type,visual));
+    const options=rows.map((row,index)=>{
+      const option=readOption(row,index,type,visual);
+      option.body=optionTarget(root,option);
+      return option;
+    });
     const choices=Object.fromEntries(options.map(o=>[o.label,o.answer]));
     if(Object.keys(choices).length!==options.length||new Set(Object.values(choices)).size!==options.length)
       throw Error('选项重复，请人工核对');
@@ -919,13 +951,14 @@
     let expected = '';
     for (const item of result) {
       if (stopped) throw Error('已停止，请检查本题');
-      if (!item.body.isConnected || !sameContent(read(q.root),q) || selected(q) !== expected)
-        throw Error('页面或选择有变化，请核对');
-      if (item.row.matches('[disabled],[aria-disabled="true"]')) throw Error('选项已锁定');
-      item.body.click();
+      const live=read(q.root);
+      const target=live.options?.find(o=>o.label===item.label);
+      if (!target||target.row!==item.row||target.body!==item.body||!target.body.isConnected||
+          !sameContent(live,q)||selected(q)!==expected)throw Error('页面或选择有变化，请核对');
+      target.body.click();
       expected += item.label;
       for (let i=0; i<12 && selected(q)!==expected; i++) await delay(80);
-      if (selected(q) !== expected) throw Error('页面未确认选择，请检查');
+      if (selected(q) !== expected) throw Error('选项 '+item.label+' · 页面未确认选择，请手动核对');
       await delay(280);
     }
     if (selected(q)!==expected) throw Error('选项有变化，请核对');
@@ -1483,7 +1516,7 @@
     </button>
     <section hidden aria-label="CcのXueXiTong">
       <header title="拖动标题栏可移动面板">
-        <i>Cc</i><b>CcのXueXiTong</b><small>v1.9.3</small>
+        <i>Cc</i><b>CcのXueXiTong</b><small>v1.9.4</small>
         <span class="grip" aria-hidden="true"></span><button id="mini" title="收起面板" aria-label="收起面板">−</button>
       </header>
       <nav aria-label="助手功能">

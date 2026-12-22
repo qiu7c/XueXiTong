@@ -119,6 +119,89 @@ function media(video) {
   };
   return m;
 }
+async function verifyOptionTargets() {
+  const plain=chapter('命中测试',1);
+  const meta=mount(plain.replaceAll('<li>','<li><input type="hidden" disabled>'));
+  await meta.go();
+  assert.equal(meta.d.querySelector('input:checked')?.value,'A',meta.status());
+  meta.w.close();
+
+  const custom=plain.replaceAll('type="radio"','type="radio" disabled')
+    .replaceAll('<li>','<li role="radio" aria-checked="false">');
+  const delegated=mount('<iframe></iframe>');
+  const doc=delegated.d.querySelector('iframe').contentDocument;
+  doc.body.innerHTML=custom;
+  const clicks=[];
+  doc.querySelector('ul').addEventListener('click',e=>{
+    clicks.push(e.target.className);
+    if(e.target.matches('.after'))e.target.closest('li').setAttribute('aria-checked','true');
+  });
+  await delegated.go();
+  await delegated.go();
+  assert.deepEqual(clicks,['after'],delegated.status());
+  assert.equal(doc.querySelectorAll('input[type=radio]:disabled').length,2);
+  assert.equal(delegated.$('#percent').textContent,'100%');
+  delegated.w.close();
+
+  const judge=mount(custom.replace('单选题','判断题').replace('value="0"','value="3"')
+    .replaceAll(/<div class="after">([甲乙])<\/div>/g,(_,ch)=>'<label>'+(ch==='甲'?'对':'错')+'</label>'));
+  judge.d.querySelector('ul').onclick=e=>e.target.closest('li').querySelector('.before').classList.add('check_answer');
+  await judge.go();
+  assert.equal(judge.d.querySelectorAll('.check_answer').length,1,judge.status());
+  judge.w.close();
+
+  const multi=mount(custom.replace('单选题','多选题').replace('value="0"','value="1"')
+    .replaceAll('radio','checkbox'));
+  multi.w.GM_xmlhttpRequest=r=>{
+    r.onload({status:200,responseText:JSON.stringify({protocol:2,state:'batch',
+      results:[{state:'hit',source:'rightAnswerContent',picks:['A','B']}]})});
+    return {abort(){}};
+  };
+  let count=0;
+  multi.d.querySelector('ul').onclick=e=>{
+    count++;
+    e.target.closest('li').setAttribute('aria-checked','true');
+  };
+  await multi.go();
+  assert.equal(count,2,multi.status());
+  assert.equal(multi.d.querySelectorAll('[aria-checked=true]').length,2);
+  multi.w.close();
+
+  for(const [html,reason] of [
+    [custom.replace('<li ','<li aria-disabled="true" '),'选项行已禁用'],
+    [custom.replace('<li ','<li hidden '),'选项行不可见'],
+    [plain.replace('type="radio"','type="radio" disabled'),'选择控件已禁用'],
+    [custom.replace('class="after"','class="after" aria-disabled="true"'),'选项文字已禁用'],
+    ['<fieldset disabled>'+custom+'</fieldset>','选项行已禁用']
+  ]){
+    const page=mount(html);
+    await page.go();
+    assert.ok(page.status().includes('选项 A · '+reason),page.status());
+    assert.equal(page.requests.length,0);
+    page.w.close();
+  }
+  const late=mount(custom);
+  const send=late.w.GM_xmlhttpRequest;
+  late.w.GM_xmlhttpRequest=r=>{
+    late.d.querySelector('li').setAttribute('aria-disabled','true');
+    return send(r);
+  };
+  let lateClicks=0;
+  late.d.querySelector('ul').onclick=()=>lateClicks++;
+  await late.go();
+  assert.equal(lateClicks,0);
+  assert.match(late.status(),/选项行已禁用/);
+  late.w.close();
+  const noAck=mount(custom);
+  let attempts=0;
+  noAck.d.querySelector('ul').onclick=()=>attempts++;
+  await noAck.go();
+  assert.equal(attempts,1);
+  assert.match(noAck.status(),/选项 A · 页面未确认选择/);
+  noAck.w.close();
+  console.log('PASS custom chapter options, hidden metadata, selection confirmation, true locks and changes during lookup');
+}
+
 async function verifyChapterFonts() {
   const plain = mount('<div class="font-cxsecret">' +
     Array.from({ length: 15 }, (_, i) => chapter('命中题' + i, i)).join('') + '</div>');
@@ -596,6 +679,7 @@ async function verifyFunctionalChanges() {
 }
 
 (async () => {
+  await verifyOptionTargets();
   await verifyChapterFonts();
   await verifyLayout();
   await verifyCourseAndSearch();

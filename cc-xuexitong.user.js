@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CcのXueXiTong
 // @namespace    local.cx.deepseek.homework
-// @version      1.9.2
+// @version      1.9.3
 // @author       cc
 // @description  学习通课程播放、阅读翻页、章节测验、作业和考试。文字客观题先查公益题库，未命中再用个人 AI，填空和简答仅用个人 AI。核对后手动提交。
 // @downloadURL  https://raw.githubusercontent.com/qiu7c/XueXiTong/main/cc-xuexitong.user.js
@@ -394,9 +394,11 @@
     if(!marked(root))return null;
     const title=heading(root);
     if(!title)return null;
-    const doc=root.ownerDocument,win=doc.defaultView;
     const stem=title.querySelector('.qtContent')||(title.matches('.Zy_TItle')&&title.querySelector('.clearfix'))||title;
-    const sources=[stem,...optionRows(root).map(optionContent)];
+    return printedLines([stem,...optionRows(root).map(optionContent)],probe);
+  }
+  function printedLines(sources,probe=false){
+    const doc=sources[0].ownerDocument,win=doc.defaultView;
     let custom=false;
     const lines=[];
     for(const el of sources){
@@ -543,9 +545,8 @@
     };
   }
 
-  async function recognizeQuestion(q,reader,active){
-    const doc=q.root.ownerDocument;
-    const runs=q.print.flat();
+  async function recognizeLines(doc,print,reader,active){
+    const runs=print.flat();
     if(runs.reduce((n,[s])=>n+s.length,0)>3000)throw Error('题目过长，请人工核对');
     const sample=runs.filter(([,font])=>specialFamily(font)).map(([s])=>s).join('');
     let timeout,wake;
@@ -557,7 +558,7 @@
     finally{clearTimeout(timeout);pending.delete(wake);}
     const lines=[];
     let since=performance.now();
-    for(const line of q.print){
+    for(const line of print){
       let result='';
       for(const [s,font] of line)for(const ch of s){
         if(performance.now()-since>14){
@@ -571,6 +572,10 @@
       }
       lines.push(result.replace(/\s+/g,' ').trim());
     }
+    return lines;
+  }
+  async function recognizeQuestion(q,reader,active){
+    const lines=await recognizeLines(q.root.ownerDocument,q.print,reader,active);
     const question=titleText(lines[0].replace(/^\d+\s*(?=【)/,''));
     const choices={};
     q.options.forEach((o,i)=>{
@@ -942,7 +947,7 @@
     const headers={'Content-Type':'application/json'};
     if(q)data.q=JSON.parse(q.payload);
     const items=data.items||[];
-    if(items.some(item=>!Object.values(names).includes((op==='publish'?item.q:item)?.type))||
+    if(items.some(item=>item.print||!Object.values(names).includes((op==='publish'?item.q:item)?.type))||
        (data.q&&!Object.values(names).includes(data.q.type)))throw Error('该题型不参与公益题库');
     return new Promise((resolve,reject)=>{
       let done=false,req;
@@ -998,7 +1003,7 @@
   }
   // 只读取批改页明确标注的标准答案，不根据分数、个人答案或 AI 推断。
   function gradedItem(root){
-    if(gradedShort(root)||root.closest(readingSelector)||root.querySelector(readingSelector)||root.closest('.font-cxsecret')||root.querySelector('.font-cxsecret'))return null;
+    if(gradedShort(root)||root.closest(readingSelector)||root.querySelector(readingSelector)||!visible(root))return null;
     const one=selector=>{
       const els=root.querySelectorAll(selector);
       return els.length===1?els[0]:null;
@@ -1019,17 +1024,51 @@
       if(li.tagName!=='LI'||!m||choices[m[1]]||values.has(m[2]))return null;
       values.add(m[2]);choices[m[1]]=m[2];
     }
-    if(values.size<2)return null;
-    const raw=text(answer);
+    return gradeCandidate(root,{type,question:text(title),choices},text(answer),title,[...listEl.children],answer);
+  }
+  // 同步只用批改页本题的题干、选项与标准答案。作答时的字母顺序可能已经变化。
+  function officialItem(q,raw){
+    const {type,question,choices}=q;
+    const values=Object.values(choices);
+    if(!question||values.length<2||values.length>26||values.some(v=>!v)||
+       new Set(values).size!==values.length||/[\uFFFD\uE000-\uF8FF]/.test(question+values.join('')))return null;
     if(type==='判断题'){
-      if(values.size!==2||!values.has('对')||!values.has('错')||!values.has(raw))return null;
+      raw=choices[raw]||raw;
+      if(values.length!==2||!values.includes('对')||!values.includes('错')||!values.includes(raw))return null;
     }else{
       if(!/^[A-Z](?:[ ,，、]?[A-Z])*$/.test(raw))return null;
       const picks=raw.replace(/[ ,，、]/g,'').split('');
       if((type==='单选题'?picks.length!==1:picks.length<2)||
-         new Set(picks).size!==picks.length||picks.some(p=>!choices[p]))return null;
+         new Set(picks).size!==picks.length||picks.some(p=>!Object.hasOwn(choices,p)))return null;
     }
-    return {q:{type,question:text(title),choices},rightAnswerContent:raw};
+    return {q,rightAnswerContent:raw};
+  }
+  function gradeCandidate(root,q,raw,stem,options,answer){
+    const sources=[stem,...options,answer];
+    if(sources.some(el=>!visible(el)))return null;
+    const print=marked(root)&&printedLines(sources);
+    if(!print)return officialItem(q,raw);
+    // 暂存本地排版信息。未识别的对象不能直接发给题库。
+    if(print.some(line=>!line.length))return null;
+    return {q,rightAnswerContent:raw,print};
+  }
+  function recognizedGrade(candidate,lines){
+    const {q,print,rightAnswerContent}=candidate;
+    const question=titleText(lines[0].replace(/^\d+\s*(?=【)/,''));
+    const choices={};
+    for(const [i,[key,original]] of Object.entries(q.choices).entries()){
+      const raw=print[i+1].map(([s])=>s).join('').trim();
+      let value=lines[i+1];
+      if(compact(raw)!==compact(original)){
+        const prefix=value.match(/^([A-Z])[.．、:：]\s*/);
+        if(!prefix||prefix[1]!==key)return null;
+        value=value.slice(prefix[0].length).trim();
+      }
+      choices[key]=value;
+    }
+    const answer=lines.at(-1).replace(/^正确答案\s*[:：]\s*/,'').trim();
+    if(/^[A-Z]/.test(rightAnswerContent)&&compact(answer)!==compact(rightAnswerContent))return null;
+    return officialItem({type:q.type,question,choices},answer);
   }
   function chapterResults(){
     return courseDocuments().flatMap(doc=>[...doc.querySelectorAll('.TiMu,.questionLi')]).filter(el=>
@@ -1038,9 +1077,9 @@
   }
   function chapterItem(root){
     const old=gradedItem(root);
-    if(old)return old;
+    if(old||root.querySelector('ul.mark_letter.qtDetail'))return old;
     const code=typeOf(root);
-    if(!Object.hasOwn(names,code)||gradedShort(root)||root.matches(readingSelector)||root.querySelector(readingSelector+',textarea')||marked(root))return null;
+    if(!Object.hasOwn(names,code)||gradedShort(root)||root.matches(readingSelector)||root.querySelector(readingSelector+',textarea'))return null;
     const title=heading(root);
     if(!title||!visible(title)||title.querySelector(media)||root.closest('.readCompreHensionItem,[class*="readingItem"]'))return null;
     const question=titleText(text(title.querySelector('.qtContent,.clearfix')||title));
@@ -1053,7 +1092,7 @@
       const label=el.previousElementSibling;
       const value=text(el).match(/^正确答案\s*[:：]\s*(.+)$/)?.[1]||
         (el.matches('.rightAnswerContent')&&visible(label)&&/^正确答案\s*[:：]$/.test(text(label))?text(el):'');
-      if(value)official.push(value);
+      if(value)official.push({value,el});
     }
     if(official.length!==1)return null;
     try{
@@ -1062,16 +1101,8 @@
         return [o.label,o.answer];
       }));
       if(Object.keys(choices).length!==rows.length||new Set(Object.values(choices)).size!==rows.length)return null;
-      let raw=official[0].trim();
-      if(code==='3'){
-        raw=choices[raw]||raw;
-        if(rows.length!==2||!['对','错'].every(x=>Object.values(choices).includes(x))||!['对','错'].includes(raw))return null;
-      }else{
-        if(!/^[A-Z](?:[ ,，、]?[A-Z])*$/.test(raw))return null;
-        const letters=raw.replace(/[ ,，、]/g,'').split('');
-        if((code==='0'?letters.length!==1:letters.length<2)||new Set(letters).size!==letters.length||letters.some(x=>!choices[x]))return null;
-      }
-      return {q:{type:names[code],question,choices},rightAnswerContent:raw};
+      return gradeCandidate(root,{type:names[code],question,choices},official[0].value,
+        title.querySelector('.qtContent,.clearfix')||title,rows.map(optionContent),official[0].el);
     }catch{return null;}
   }
   // 同标签页一次性标记，仅用于核对从成绩页跳转到的是同一份作业。
@@ -1452,7 +1483,7 @@
     </button>
     <section hidden aria-label="CcのXueXiTong">
       <header title="拖动标题栏可移动面板">
-        <i>Cc</i><b>CcのXueXiTong</b><small>v1.9.2</small>
+        <i>Cc</i><b>CcのXueXiTong</b><small>v1.9.3</small>
         <span class="grip" aria-hidden="true"></span><button id="mini" title="收起面板" aria-label="收起面板">−</button>
       </header>
       <nav aria-label="助手功能">
@@ -1818,39 +1849,83 @@
         go.textContent=onlyShort?'简答题不参与共享':bank.enabled?'同步标准答案':'设置公益题库';
       }
     }
-    async function syncGrade(automatic=false,chapter=false){
+    async function syncGrade(automatic=false,chapter=false,scope=null){
       if(testing||busy||(!chapter&&!detailPage()))return;
       const b=loadBank();
       if(!sameBank(b,bank))return state('题库设置已更改，请刷新后再同步。');
       if(!b.enabled)return show('bank');
+      if(automatic&&!b.auto)return;
       const rows=chapter?chapterResults():gradeRows(),items=[];
       if(!rows.length)return state('未找到已批改的题目。');
       if(rows.every(gradedShort))return state('本页只有简答题，未向公益题库发送数据。');
-      $('#log').replaceChildren();
+      const readGrade=chapter?chapterItem:gradedItem;
+      const page=location.href,identity=chapter?activeLesson():resultId();
+      const unchanged=()=>page===location.href&&(chapter?activeLesson()===identity:detailPage()&&resultId()===identity);
+      const candidates=[];
+      let skipped=0,recognized=0;
       rows.forEach((el,i)=>{
-        if(gradedShort(el))return record(el,i+1,'简答题 · 不参与共享');
-        const item=chapter?chapterItem(el):gradedItem(el);
-        if(item && new TextEncoder().encode(JSON.stringify(item)).length<56000)items.push({item,el,i});
-        else record(el,i+1,'跳过 · 标准答案缺失或题目格式不支持');
+        if(scope&&!scope.has(el))return;
+        const candidate=readGrade(el);
+        const signature=JSON.stringify(candidate);
+        if(chapter&&automatic&&reviewed.get(el)===signature)return;
+        candidates.push({el,i,candidate,signature});
       });
-      if(!items.length)return state('没有可确认的标准答案，未入库。公布答案后可手动同步。');
+      if(!candidates.length)return;
+      $('#log').replaceChildren();
       busy=true;stopped=false;lock();
       go.disabled=false;go.classList.add('stop');go.textContent='停止同步';
-      progress.max=items.length;progress.value=0;
-      updateMini('同步中',0,items.length);
       const stats={saved:0,duplicate:0,conflict:0,invalid:0};
-      const summary=()=>'新增 '+stats.saved+' 题，已有 '+stats.duplicate+' 题，跳过 '+(rows.length-items.length+stats.invalid)+' 题，冲突 '+stats.conflict+' 题。';
+      const summary=()=>'新增 '+stats.saved+' 题，已有 '+stats.duplicate+' 题，跳过 '+(skipped+stats.invalid)+' 题，冲突 '+stats.conflict+' 题。'+(recognized?'本地识字 '+recognized+' 题。':'');
+      const readers=new Map(),encoder=new TextEncoder();
+      let table;
       try{
+        for(const {el,i,candidate,signature} of candidates){
+          if(stopped)break;
+          if(!unchanged())throw Error('页面已变化，请重新同步');
+          if(chapter&&automatic&&candidate)reviewed.set(el,signature);
+          try{
+            if(!candidate)throw Error(gradedShort(el)?'简答题不参与共享':'标准答案缺失或题目格式不支持');
+            let item=candidate;
+            if(candidate.print){
+              state('本地识别批改页 · 第 '+(i+1)+' / '+rows.length+' 题');
+              table??=loadGlyphData();
+              const doc=el.ownerDocument;
+              if(!readers.has(doc))readers.set(doc,glyphReader(doc,await table));
+              if(stopped)break;
+              const lines=await recognizeLines(doc,candidate.print,readers.get(doc),()=>!stopped);
+              item=recognizedGrade(candidate,lines);
+              if(!item)throw Error('识别结果与标准答案不匹配');
+              recognized++;
+            }
+            const bytes=encoder.encode(JSON.stringify(item)).length+1;
+            if(bytes>56000)throw Error('题目过长');
+            items.push({item,el,i,bytes,signature});
+          }catch(e){
+            if(stopped)break;
+            skipped++;
+            record(el,i+1,'跳过 · '+e.message);
+          }
+        }
+        if(stopped)return state('已停止同步，未发送题目。');
+        if(!items.length)return state('没有可确认的标准答案，未入库。请查看记录，核对后可手动同步。');
+        progress.max=items.length;progress.value=0;
+        updateMini('同步中',0,items.length);
         for(let i=0;i<items.length;){
           if(stopped)break;
-          if((!chapter&&!detailPage())||!sameBank(b,loadBank())||!items[i].el.isConnected)throw Error('页面或配置有变化，请刷新');
+          if(!unchanged()||!sameBank(b,loadBank()))throw Error('页面或配置有变化，请刷新');
+          const docs=chapter?courseDocuments():[document];
           const batch=[];
           let bytes=0;
           while(i<items.length && batch.length<40){
-            const n=new TextEncoder().encode(JSON.stringify(items[i].item)).length+1;
-            if(bytes+n>60000)break;
-            bytes+=n;batch.push(items[i++]);
+            const x=items[i];
+            if(bytes+x.bytes>60000)break;
+            i++;
+            if(!x.el.isConnected||!docs.includes(x.el.ownerDocument)||JSON.stringify(readGrade(x.el))!==x.signature){
+              skipped++;record(x.el,x.i+1,'跳过 · 批改内容已变化');continue;
+            }
+            bytes+=x.bytes;batch.push(x);
           }
+          if(!batch.length)continue;
           state((automatic?'自动同步':'正在同步')+' · '+progress.value+' / '+items.length+' 题');
           const out=await bankCall(b,'publish',null,{source:'work/view',items:batch.map(x=>x.item)});
           if(out.state!=='published'||!Array.isArray(out.results)||out.results.length!==batch.length||
@@ -1858,6 +1933,7 @@
           out.results.forEach((k,j)=>{
             stats[k]++;
             const x=batch[j];
+            if(chapter)reviewed.set(x.el,x.signature);
             if(k==='conflict'||k==='invalid')record(x.el,x.i+1,k==='conflict'?'标准答案冲突，已暂停共享':'格式异常，未保存');
           });
           progress.value=i;
@@ -1921,6 +1997,7 @@
         return;
       }
       const all=list(),{full:n,partial,empty}=completion(all);
+      watchChapterResults(all);
       const counts={};
       for(const el of all){
         const type=typeOf(el);
@@ -2176,7 +2253,7 @@
         selectedData={question:value,type:'4',private:true};
         if(root&&detailPage()&&root.matches('.questionLi')){
           const row=gradedItem(root);
-          if(row?.q?.choices)selectedData={question:row.q.question,type:Object.keys(names).find(k=>names[k]===row.q.type),
+          if(row?.q?.choices&&!row.print)selectedData={question:row.q.question,type:Object.keys(names).find(k=>names[k]===row.q.type),
             options:Object.entries(row.q.choices).map(([key,val])=>key+'. '+val).join('\n')};
         }else if(root&&!privateType(root)&&!isChapterResult(root))try{
           const q=read(root);
@@ -3347,6 +3424,60 @@
       info.finished=true;
       return false;
     }
+    // 只跟踪本页见过作答区的章节。提交后 iframe 可能整页刷新，也可能原地显示批改。
+    const chapterWatches=new WeakMap();
+    function watchChapterResults(questions){
+      if(!courseHost||learning||!bank.enabled||!bank.auto)return;
+      for(const doc of new Set(questions.filter(isChapterQuestion).map(el=>el.ownerDocument))){
+        const frame=doc.defaultView.frameElement;
+        const key=frame||doc,lesson=activeLesson(),config=bank;
+        const previous=chapterWatches.get(key);
+        if(previous?.lesson===lesson&&sameBank(previous.config,config))continue;
+        previous?.close();
+        let timer,current=doc;
+        const observer=new MutationObserver(records=>{
+          if(records.some(r=>r.target.parentElement?.closest('.TiMu,.questionLi,.Py_answer,.mark_answer')||
+            [...r.addedNodes].some(n=>n.matches?.('.TiMu,.questionLi,.Py_answer,.mark_answer')||
+              n.querySelector?.('.TiMu,.questionLi,.Py_answer,.mark_answer'))))schedule();
+        });
+        function close(){
+          clearTimeout(timer);observer.disconnect();
+          frame?.removeEventListener('load',reload);
+          chapterWatches.delete(key);
+        }
+        function schedule(){
+          clearTimeout(timer);
+          timer=setTimeout(check,650);
+        }
+        function reload(){
+          observer.disconnect();
+          current=frame.contentDocument;
+          if(!current?.body)return close();
+          observe();schedule();
+        }
+        function observe(){
+          observer.observe(current.body,{childList:true,subtree:true,characterData:true,
+            attributes:true,attributeFilter:['hidden','style','class']});
+        }
+        async function check(){
+          if(lesson!==activeLesson()||!sameBank(config,bank)||!sameBank(config,loadBank())||
+             !courseDocuments().includes(current))return close();
+          if(learning)return;
+          if(testing||busy)return schedule();
+          const grades=chapterResults().filter(el=>el.ownerDocument===current);
+          if(!grades.length)return;
+          $('#courseSync').hidden=false;
+          if(grades.some(newGrade))await syncGrade(true,true,new Set(grades));
+        }
+        chapterWatches.set(key,{lesson,config,close});
+        frame?.addEventListener('load',reload);
+        observe();
+      }
+    }
+    function newGrade(el){
+      const item=chapterItem(el);
+      return item&&reviewed.get(el)!==JSON.stringify(item);
+    }
     async function handleQuiz(questions){
       const target=questions[0];
       if(!course.solveQuiz){
@@ -3428,9 +3559,7 @@
       const grades=chapterResults();
       if(grades.length){
         seenWork=true;
-        const fresh=grades.some(el=>chapterItem(el)&&reviewed.get(el)!==text(el));
-        if(fresh&&bank.enabled&&bank.auto){
-          for(const el of grades)if(chapterItem(el))reviewed.set(el,text(el));
+        if(bank.enabled&&bank.auto&&grades.some(newGrade)){
           ownedJob=true;
           try{await syncGrade(true,true);}finally{ownedJob=false;}
           if(!learning)return;

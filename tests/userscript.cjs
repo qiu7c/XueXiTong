@@ -219,6 +219,81 @@ async function verifyChapterFonts() {
   assert.equal(typeof sent,'string');
   assert.equal(JSON.parse(sent).question,'命中新题');
   assert.equal(doc.querySelector('input:checked')?.value,'B',quiz.status());
+  // 不启动课程循环，模拟用户手动提交后嵌套测验原地显示标准答案。
+  quiz.w.GM_xmlhttpRequest = mock;
+  const scored = (title, official) => chapter(title, 1)
+    .replace('>甲</div>', '>例</div>').replace('>乙</div>', '>样</div>')
+    .replace('</ul>', '</ul><div class="Py_answer"><span>我的答案：B</span>' + official + '</div>');
+  const marked = html => '<div class="font-cxsecret" style="font-family:font-cxsecret">' + html + '</div>';
+  const waitFor = async check => {
+    for(let n=0;n<100;n++){
+      if(check())return;
+      await new Promise(resolve=>setTimeout(resolve,10));
+    }
+    assert.fail('timed out: '+quiz.status());
+  };
+  const published = () => quiz.requests.filter(r=>r.op==='publish');
+  doc.body.innerHTML=marked(scored('样例新题','<span>正确答案：A</span>')+
+    scored('缺失','')+scored('隐藏','<span hidden>正确答案：A</span>')+
+    scored('越界','<span>正确答案：Z</span>')+
+    scored('冲突','<span>正确答案：A</span><span>正确答案：B</span>'));
+  await waitFor(()=>published().length);
+  assert.deepEqual(published()[0].items,[{
+    q:{type:'单选题',question:'命中新题',choices:{A:'中',B:'命'}},rightAnswerContent:'A'
+  }]);
+  assert.doesNotMatch(JSON.stringify(published()),/样|例|我的答案|font-cxsecret|print/);
+  await waitFor(()=>quiz.status().includes('同步完成'));
+  doc.querySelector('.Py_answer span').textContent='我的答案：A';
+  await new Promise(resolve=>setTimeout(resolve,30));
+  assert.equal(published().length,1);
+  ambiguous=true;
+  await quiz.$('#courseSync').onclick();
+  assert.equal(published().length,1);
+  ambiguous=false;
+
+  // 已批改作业使用新的选项顺序，半对、答错都只取公布的答案。
+  const detailRow=(kind,title,options,mine,correct,grade)=>marked(
+    '<div class="questionLi"><h3 class="mark_name"><span class="colorShallow">('+kind+
+    ')</span><span class="qtContent">'+title+'</span></h3><ul class="mark_letter qtDetail">'+
+    options.map((v,i)=>'<li>'+String.fromCharCode(65+i)+'. '+v+'</li>').join('')+
+    '</ul><div class="mark_answer"><div class="mark_key"><span class="stuAnswerContent">'+mine+
+    '</span><span class="colorGreen"><i>正确答案:</i><span class="rightAnswerContent">'+correct+
+    '</span></span></div><span class="'+grade+'"></span></div></div>');
+  const detail=mount('<input id="workId" value="12"><input id="answerId" value="34">'+
+    '<div id="fanyaMarking"><div class="mark_table">'+
+    detailRow('多选题','样例',['例','其他','样'],'AB','AC','marking_bandui')+
+    detailRow('判断题','例样',['对','错'],'对','错','marking_cuo')+
+    detailRow('单选题','样例图片',['<img>','例'],'A','A','marking_dui')+
+    detailRow('多选题','样例2',['例','其他','样'],'AB','A','marking_bandui')+
+    '</div></div>', '/mooc-ans/mooc2/work/view', {}, w=>{
+      w.sessionStorage.setItem('cx-sync-v2:12:34',JSON.stringify({until:150000,done:false}));
+      Object.defineProperty(w.crypto,'subtle',{value:require('node:crypto').webcrypto.subtle});
+      w.document.fonts=doc.fonts;
+      w.HTMLCanvasElement.prototype.getContext=doc.defaultView.HTMLCanvasElement.prototype.getContext;
+      const previous=w.GM_xmlhttpRequest;
+      w.GM_xmlhttpRequest=r=>{
+        if(r.method!=='GET')return previous(r);
+        r.onload({status:200,response:bin});
+        return {abort(){}};
+      };
+    },testScript);
+  await waitFor(()=>detail.requests.length);
+  assert.deepEqual(detail.requests[0].items,[
+    {q:{type:'多选题',question:'命中',choices:{A:'中',B:'其他',C:'命'}},rightAnswerContent:'AC'},
+    {q:{type:'判断题',question:'中命',choices:{A:'对',B:'错'}},rightAnswerContent:'错'}
+  ]);
+  assert.equal(detail.requests.length,1);
+  detail.w.close();
+  const disabled = mount(chapter('关闭自动同步',1),undefined,{'cc-public-bank-v1':{enabled:true,auto:false}});
+  await disabled.go();
+  disabled.d.querySelector('.TiMu').insertAdjacentHTML('beforeend',
+    '<div class="Py_answer"><span>正确答案：A</span></div>');
+  await new Promise(resolve=>setTimeout(resolve,30));
+  assert.ok(!disabled.requests.some(r=>r.op==='publish'));
+  await disabled.$('#courseSync').onclick();
+  assert.equal(disabled.requests.filter(r=>r.op==='publish').length,1);
+  disabled.w.close();
+  console.log('PASS local OCR chapter and work auto-sync, official answers only, no duplicate or uncertain writes');
   quiz.w.close();
   console.log('PASS printed text OCR, iframe preview, integrity, caching, mixed bank routing, uncertain glyph skipped');
 }

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CcのXueXiTong
 // @namespace    local.cx.deepseek.homework
-// @version      1.9.4
+// @version      1.9.5
 // @author       cc
 // @description  学习通课程播放、阅读翻页、章节测验、作业和考试。文字客观题先查公益题库，未命中再用个人 AI，填空和简答仅用个人 AI。核对后手动提交。
 // @downloadURL  https://raw.githubusercontent.com/qiu7c/XueXiTong/main/cc-xuexitong.user.js
@@ -150,14 +150,32 @@
   const shortField=root=>root.querySelector('.stem_answer textarea[id^="answer"],ul textarea[id^="answer"],.qtDetail textarea[id^="answer"]')||
     root.querySelector('.option-result textarea,.stem_answer textarea,.textDIV textarea,.eidtDiv textarea,.qtDetail textarea,.Zy_ulTop textarea')||
     (writtenKind(root)!=='简答题'?root.querySelector('textarea'):null);
-  function optionRows(root){
+  function chapterOptions(root,rows,ignored){
+    if(!ignored||!root.closest('.TiMu')||rows.length<3)return rows;
+    // 仅排除有相同可见副本的隐藏行，避免把尚未显示的真实选项从题目里删掉。
+    const groups=new Map();
+    for(const row of rows){
+      const input=row.querySelector(native);
+      const key=JSON.stringify([text(row),input?.type,input?.value,text(row.querySelector(markerSelector))]);
+      if(!groups.has(key))groups.set(key,[]);
+      groups.get(key).push(row);
+    }
+    for(const group of groups.values()){
+      if(group.length<2||group.some(row=>row.querySelector(media)))continue;
+      const live=group.filter(row=>visible(row)&&visible(optionContent(row)));
+      if(live.length!==1)continue;
+      for(const row of group)if(row!==live[0]&&!visible(row))ignored.add(row);
+    }
+    return ignored.size?rows.filter(row=>!ignored.has(row)):rows;
+  }
+  function optionRows(root,ignored=new Set()){
     if(isVideoQuiz(root))return [...root.querySelectorAll('.ans-videoquiz-opt label')];
     if(root.matches('.question-item'))return [...root.querySelectorAll('.option-result')];
     const rows=[...root.querySelectorAll('.answerBg')];
-    if(rows.length)return rows;
+    if(rows.length)return chapterOptions(root,rows,ignored);
     const lines=[...root.querySelectorAll('ul > li,ol > li')].filter(row=>
       !row.querySelector('ul,ol') && row.querySelector(native+',.after,.answer_p,label:not(.before)'));
-    if(lines.length)return lines;
+    if(lines.length)return chapterOptions(root,lines,ignored);
     return [...root.querySelectorAll('.stem_answer label,.qtDetail label')].filter(row=>row.querySelector(native));
   }
   const complexNames={11:'连线题',14:'完形填空',20:'共用选项题'};
@@ -265,7 +283,7 @@
       if(Object.hasOwn(complexNames,type))return groupBoxes(root,type).length>0;
       if(type==='2')return blankFields(root).length>0;
       if(type==='4')return !!shortField(root);
-      return Object.hasOwn(names,type)&&!root.querySelector('textarea')&&optionRows(root).length>=2;
+      return Object.hasOwn(names,type)&&!root.querySelector('textarea')&&optionRows(root,null).length>=2;
     });
   }
   const text = el => (el?.textContent || '').replace(/\s+/g, ' ').trim();
@@ -390,12 +408,12 @@
   const specialFamily=family=>/(?:^|,)\s*["']?font-cxsecret["']?\s*(?:,|$)/i.test(family);
   const optionContent=row=>row.querySelector('.answer_p,.after')||row.querySelector('label:not(.before)')||row;
   // 章节容器也可能带标记。只检查实际题干和选项，不把按钮、提示或邻题当作题目。
-  function questionPrint(root,probe=false){
+  function questionPrint(root,probe=false,rows=null){
     if(!marked(root))return null;
     const title=heading(root);
     if(!title)return null;
     const stem=title.querySelector('.qtContent')||(title.matches('.Zy_TItle')&&title.querySelector('.clearfix'))||title;
-    return printedLines([stem,...optionRows(root).map(optionContent)],probe);
+    return printedLines([stem,...(rows||optionRows(root)).map(optionContent)],probe);
   }
   function printedLines(sources,probe=false){
     const doc=sources[0].ownerDocument,win=doc.defaultView;
@@ -666,7 +684,11 @@
   // 章节题可能由整行处理点击，左侧 input 只显示选中状态。批改页只读文字，不解析点击目标。
   function optionTarget(root,{row,label,body}){
     const fail=reason=>{throw Error('选项 '+label+' · '+reason);};
-    if((examPage||courseHost)&&!visible(row))fail('选项行不可见，请等待加载');
+    const checkDisplay=(el,part)=>{
+      const why=hiddenReason(el);
+      if(why)throw Object.assign(Error('选项 '+label+' · '+part+'不可见（'+why+'），请展开后重试'),{waitForOption:true});
+    };
+    if(examPage||courseHost||root.closest('.TiMu'))checkDisplay(row,'选项行');
     const locked='[disabled],[aria-disabled="true"],[aria-readonly="true"],[inert],.disabled';
     if(row.closest(locked))fail('选项行已禁用，已跳过');
     const control=row.control||row.querySelector(native);
@@ -675,7 +697,7 @@
       content.matches('.after,label:not(.before)');
     const blocked=control?.matches(':disabled,[aria-disabled="true"],[inert]');
     if(chapter){
-      if(!visible(content))fail('选项文字不可见，请等待加载');
+      checkDisplay(content,'选项文字');
       if(content.closest(locked))fail('选项文字已禁用，已跳过');
       // 只使用页面本身提供的独立选项入口，不修改 disabled，也不重复点击。
       const interactive=row.matches('[role="radio"],[role="checkbox"],[aria-checked],[onclick]')||
@@ -699,18 +721,18 @@
     const title=questionTitle(root);
     if(marked(root)&&(!Object.hasOwn(names,type)||root.matches(readingSelector)||root.querySelector(media)))
       throw Error('特殊字体仅支持纯文字单选、多选和判断题，请手动核对');
-    const print=questionPrint(root);
+    const ignored=new Set(),rows=optionRows(root,ignored);
+    const print=questionPrint(root,false,rows);
     if(!title)throw Error('缺少题干');
     title.querySelectorAll('.colorShallow,script,style,.element-invisible-hidden,input').forEach(el=>el.remove());
     if(Object.hasOwn(complexNames,type))return readGroup(root,type,title);
-    const visual=title.querySelector(media)||(!['2','4'].includes(type)&&optionRows(root).some(row=>row.querySelector(media)))
+    const visual=title.querySelector(media)||(!['2','4'].includes(type)&&rows.some(row=>row.querySelector(media)))
       ?prepareVisual(root,title):null;
     if(type==='2'||type==='4')return {...(type==='2'?readBlanks(root,title):readShort(root,title)),images:visual?.images};
-    const rows=optionRows(root);
     if(!Object.hasOwn(names,type)||rows.length<2||rows.length>26)throw Error('题型不支持');
     const question=titleText(text(title));
     if(!question||title.querySelector(media))throw Error('缺少文字或包含图片，请人工处理');
-    const controls=root.querySelectorAll(native);
+    const controls=[...root.querySelectorAll(native)].filter(input=>!ignored.has(input.closest('li,.answerBg')));
     if(controls.length&&(controls.length!==rows.length||rows.some(row=>!row.control&&!row.querySelector(native))))
       throw Error('控件和选项数量不一致，请人工核对');
     const options=rows.map((row,index)=>{
@@ -1026,14 +1048,30 @@
   const gradeRows=()=>Array.from(document.querySelectorAll('#fanyaMarking .mark_table .questionLi'));
   const gradedShort=el=>isShort(el)||/简答题/.test(text(el.querySelector('.mark_name .colorShallow')));
   const summaryPage=()=>!!document.querySelector('.workCen .subSucess')&&!detailPage()&&!list().length;
-  function visible(el){
-    if(!el || el.closest('[hidden],[aria-hidden="true"],.element-invisible-hidden'))return false;
-    for(let p=el;p;p=p.parentElement){
-      const css=(p.ownerDocument.defaultView||window).getComputedStyle(p);
-      if(css.display==='none'||['hidden','collapse'].includes(css.visibility)||css.opacity==='0')return false;
+  function hiddenReason(el){
+    if(!el)return '缺少元素';
+    if(el.closest('[hidden]'))return 'hidden';
+    if(el.closest('.element-invisible-hidden'))return '隐藏副本';
+    const win=el.ownerDocument.defaultView;
+    if(!win)return '页面已刷新';
+    const aria=el.closest('[aria-hidden="true"]');
+    if(aria){
+      // 部分章节的选项列表对读屏器隐藏，但仍正常排版。仅对有实际布局的选项放宽此标记。
+      const root=el.closest('.TiMu'),row=el.closest('li,.answerBg');
+      if(!root||!row||!root.contains(row)||aria===root||!root.contains(aria))return 'aria-hidden';
+      const box=el===row?optionContent(row):el;
+      if(![...box.getClientRects()].some(r=>r.width>0&&r.height>0))return '无显示区域';
     }
-    return true;
+    for(let p=el;p;p=p.parentElement){
+      const css=win.getComputedStyle(p);
+      if(css.display==='none')return 'display:none';
+      if(['hidden','collapse'].includes(css.visibility))return 'visibility:'+css.visibility;
+      if(css.opacity==='0')return 'opacity:0';
+      if(css.contentVisibility==='hidden')return 'content-visibility:hidden';
+    }
+    return '';
   }
+  function visible(el){return !hiddenReason(el);}
   // 只读取批改页明确标注的标准答案，不根据分数、个人答案或 AI 推断。
   function gradedItem(root){
     if(gradedShort(root)||root.closest(readingSelector)||root.querySelector(readingSelector)||!visible(root))return null;
@@ -1516,7 +1554,7 @@
     </button>
     <section hidden aria-label="CcのXueXiTong">
       <header title="拖动标题栏可移动面板">
-        <i>Cc</i><b>CcのXueXiTong</b><small>v1.9.4</small>
+        <i>Cc</i><b>CcのXueXiTong</b><small>v1.9.5</small>
         <span class="grip" aria-hidden="true"></span><button id="mini" title="收起面板" aria-label="收起面板">−</button>
       </header>
       <nav aria-label="助手功能">
@@ -2548,14 +2586,38 @@
       if (!tasks.length) return state('没有可处理的空题。');
       $('#fontText').hidden=true;$('#fontPreview').textContent='预览识别';
       const page=location.href,lessonAtStart=activeLesson();
-      const printed=[];
       let localCount=0;
-      for(const task of tasks){
-        try{
-          task.q=read(task.el);
-          if(task.q.print)printed.push(task);
-        }catch(e){task.error=e;}
+      function inspect(task){
+        task.error=null;
+        task.q=null;
+        try{task.q=read(task.el);}catch(e){task.error=e;}
       }
+      tasks.forEach(inspect);
+      // 选项可能分批显示。整页共用等待时间，期间不查库、不请求 AI。
+      const pending=()=>tasks.filter(t=>t.error?.waitForOption);
+      if(pending().length){
+        stopped=false;
+        toggle(true);
+        try{
+          for(const ms of [150,300,550,1000]){
+            const waiting=pending();
+            if(!waiting.length)break;
+            state('正在等待 '+waiting.length+' 题显示选项…');
+            await delay(ms);
+            if(stopped)return state('已停止等待。');
+            if(page!==location.href||lessonAtStart!==activeLesson()||ownedJob&&deadlineReached())
+              return state('页面已变化，请重新开始。');
+            waiting.forEach(inspect);
+          }
+          const live=new Set(list()),latest=loadConfig();
+          if(!sameBank(loadBank(),b)||Object.keys(defaults).some(k=>latest[k]!==config[k]))
+            return state('等待期间配置已变化，请重新开始。');
+          if(tasks.some(t=>!live.has(t.el)||answered(t.el))||courseHost&&challenge())
+            return state('页面或作答状态已变化，请核对后重新开始。');
+          tasks.forEach(inspect);
+        }finally{toggle(false);}
+      }
+      const printed=tasks.filter(t=>t.q?.print);
       if(printed.length){
         stopped=false;
         toggle(true);

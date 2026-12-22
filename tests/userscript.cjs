@@ -119,6 +119,61 @@ function media(video) {
   };
   return m;
 }
+async function verifyOptionVisibility() {
+  const plain=chapter('命中可见性测试',1);
+  const aria=plain.replace('<ul>','<ul aria-hidden="true">');
+  const page=mount('<iframe></iframe>');
+  const frame=page.d.querySelector('iframe').contentDocument;
+  frame.body.innerHTML=aria;
+  for(const el of frame.querySelectorAll('.after'))el.getClientRects=()=>[{width:150,height:22}];
+  await page.go();
+  assert.equal(frame.querySelector('input:checked')?.value,'A',page.status());
+  assert.equal(frame.querySelector('ul').getAttribute('aria-hidden'),'true');
+  page.w.close();
+
+  const list=plain.match(/<ul>.*<\/ul>/)[0];
+  const duplicate=mount(plain.replace(list,list.replace('<ul>','<ul style="display:none">')+list));
+  await duplicate.go();
+  assert.equal(duplicate.d.querySelector('ul:first-of-type input:checked'),null);
+  assert.equal(duplicate.d.querySelector('ul:last-of-type input:checked')?.value,'A',duplicate.status());
+  assert.equal(duplicate.requests[0].items.length,1);
+  duplicate.w.close();
+
+  const late=mount(plain.replace('<ul>','<ul hidden>'));
+  const run=late.go();
+  assert.equal(late.requests.length,0);
+  late.d.querySelector('ul').hidden=false;
+  await run;
+  assert.equal(late.d.querySelector('input:checked')?.value,'A',late.status());
+  assert.equal(late.requests.length,1);
+  late.w.close();
+
+  const stopped=mount(plain.replace('<ul>','<ul hidden>'));
+  const running=stopped.go();
+  await stopped.go();
+  stopped.d.querySelector('ul').hidden=false;
+  await running;
+  assert.equal(stopped.requests.length,0);
+  assert.equal(stopped.d.querySelector('input:checked'),null);
+  stopped.w.close();
+
+  for(const [html,reason] of [
+    [aria,'无显示区域'],
+    [plain.replace('<ul>','<ul style="display:none">'),'display:none'],
+    [plain.replace('<li>','<li style="opacity:0">'),'opacity:0'],
+    [plain.replace('class="after"','class="after" style="visibility:hidden"'),'visibility:hidden'],
+    [plain.replace('</ul>','<li hidden><label class="before"><input type="radio" value="C">C</label><div class="after">丙</div></li></ul>'),'选项 C · 选项行不可见（hidden）']
+  ]){
+    const locked=mount(html);
+    await locked.go();
+    assert.ok(locked.status().includes(reason),locked.status());
+    assert.equal(locked.requests.length,0);
+    assert.equal(locked.d.querySelector('input:checked'),null);
+    locked.w.close();
+  }
+  console.log('PASS visible ARIA chapter choices, hidden copies, partial options, delayed rendering and stop');
+}
+
 async function verifyOptionTargets() {
   const plain=chapter('命中测试',1);
   const meta=mount(plain.replaceAll('<li>','<li><input type="hidden" disabled>'));
@@ -679,6 +734,7 @@ async function verifyFunctionalChanges() {
 }
 
 (async () => {
+  await verifyOptionVisibility();
   await verifyOptionTargets();
   await verifyChapterFonts();
   await verifyLayout();

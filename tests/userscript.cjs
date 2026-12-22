@@ -3,7 +3,7 @@ const fs = require('fs'),
   assert = require('node:assert/strict'),
   { JSDOM } = require('jsdom');
 const script = fs.readFileSync(require('node:path').join(__dirname, '..', 'cc-xuexitong.user.js'), 'utf8');
-function mount(html, path = '/mooc-ans/mycourse/studentstudy', store = {}, init = () => {}) {
+function mount(html, path = '/mooc-ans/mycourse/studentstudy', store = {}, init = () => {}, source = script) {
   const w = new JSDOM('<body>' + html, { runScripts: 'outside-only', url: 'https://mooc1.chaoxing.com' + path })
     .window;
   const d = w.document,
@@ -82,7 +82,7 @@ function mount(html, path = '/mooc-ans/mycourse/studentstudy', store = {}, init 
     return { abort() {} };
   };
   init(w);
-  w.eval(script);
+  w.eval(source);
   return {
     w,
     d,
@@ -132,10 +132,7 @@ async function verifyChapterFonts() {
   const only = mount(special);
   await only.go();
   assert.equal(only.requests.length, 0);
-  assert.match(only.status(), /配置视觉模型/);
-  only.$('#fontSetup').click();
-  assert.equal(only.$('#visionPanel').open, true);
-  assert.equal(only.$('#settings').hidden, false);
+  assert.match(only.status(), /字形表下载失败/);
   only.w.close();
 
   const mixed = mount(special + chapter('命中正常题', 2));
@@ -146,41 +143,84 @@ async function verifyChapterFonts() {
   assert.equal(mixed.requests[0].items[0].question, '命中正常题');
   mixed.w.close();
 
-  const vision = { 'cc-vision-v1': { url: 'https://vision.example/v1/chat/completions', key: 'visual', model: 'test' } };
-  const unavailable = mount(special, undefined, vision);
-  await unavailable.go();
-  assert.equal(unavailable.requests.length, 0);
-  assert.match(unavailable.status(), /特殊字体未加载/);
-  unavailable.w.close();
-
-  const quiz = mount('<iframe></iframe>', undefined, vision);
+  // 构造两种印刷笔画测试本地像素识别和题库请求。测试不依赖外部字体或 CDN。
+  const bin = new ArrayBuffer(758936);
+  const data = new Uint32Array(bin);
+  data.set([0x32425246, 7027, 30, 16, 24, '命'.codePointAt(0), '中'.codePointAt(0)]);
+  for (const [n,offset] of [[16,5+7027],[24,5+7027*9]]) {
+    const half=n*n/16;
+    new Uint8Array(bin,offset*4,half).fill(255);
+    new Uint8Array(bin,offset*4+3*half,half).fill(255);
+  }
+  const hash = require('node:crypto').createHash('sha256').update(new Uint8Array(bin)).digest('hex');
+  const testScript = script.replace(/const tableHash='[0-9a-f]+'/, "const tableHash='" + hash + "'");
+  const quiz = mount('<iframe></iframe>', undefined, {}, w => {
+    Object.defineProperty(w.crypto, 'subtle', { value: require('node:crypto').webcrypto.subtle });
+  }, testScript);
   const doc = quiz.d.querySelector('iframe').contentDocument;
-  doc.body.innerHTML = special;
-  const ink = [];
+  doc.body.innerHTML = special.replace('特殊题干', '样例');
   doc.fonts = { load: async () => [{ status: 'loaded' }] };
-  const proto = doc.defaultView.HTMLCanvasElement.prototype;
-  proto.getContext = () => ({
-    measureText: () => ({ width: 32 }), fillRect() {}, fillText(s) { ink.push(s); }
+  let ch, ambiguous = false;
+  doc.defaultView.HTMLCanvasElement.prototype.getContext = () => ({
+    measureText: () => ({width: 32}), clearRect() {}, fillText(s) {ch=s;},
+    getImageData(x,y,w,h) {
+      const data = new Uint8ClampedArray(w*h*4);
+      if (this.font.includes('font-cxsecret') && '样例'.includes(ch)) {
+        const start=ch==='样'?0:data.length/2;
+        data.fill(255,start,start+(ambiguous?data.length/4:data.length/2));
+      }
+      return { data };
+    }
   });
-  proto.toDataURL = () => 'data:image/png;base64,TEST';
+  let downloads=0, bad=true;
+  const mock = quiz.w.GM_xmlhttpRequest;
   quiz.w.GM_xmlhttpRequest = r => {
-    quiz.requests.push(r);
-    quiz.w.setTimeout(() => r.onload({ status: 200, responseText: JSON.stringify({
-      choices: [{ message: { content: '{"picks":["B"]}' } }]
-    }) }), 1);
-    return { abort() {} };
+    if (r.method!=='GET') return mock(r);
+    downloads++;
+    assert.equal(r.url,'https://cdn.ocsjs.com/resources/font/font_ref_cx.bin');
+    assert.ok(r.anonymous && !r.data);
+    r.onload({status:200,response:bad?new ArrayBuffer(bin.byteLength):bin});
+    return {abort() {}};
+  };
+  quiz.$('#scan').click();
+  await quiz.go();
+  assert.match(quiz.status(), /校验失败/);
+  assert.equal(quiz.requests.length,0);
+  bad=false;
+  await quiz.$('#fontPreview').onclick();
+  assert.match(quiz.$('#fontText').textContent,/命中/);
+  assert.equal(quiz.requests.length,0);
+  assert.equal(doc.querySelector('input:checked'),null);
+  ambiguous=true;
+  await quiz.go();
+  assert.equal(quiz.requests.length,0);
+  assert.match(quiz.status(), /无法可靠识别/);
+  ambiguous=false;
+  await quiz.go();
+  assert.equal(downloads,2);
+  assert.equal(quiz.requests.length, 1, quiz.status());
+  assert.equal(quiz.requests[0].items[0].question,'命中');
+  assert.equal(doc.querySelector('input:checked')?.value,'A',quiz.status());
+  assert.match(doc.querySelector('.clearfix').textContent,/样例/);
+  doc.querySelector('input:checked').checked=false;
+  doc.querySelector('.clearfix').append('新题');
+  quiz.w.GM_xmlhttpRequest = r => {
+    const body=JSON.parse(r.data);
+    if(body.op==='lookup_batch'){
+      assert.equal(body.items[0].question,'命中新题');
+      r.onload({ status:200, responseText:JSON.stringify({protocol:2,state:'batch',results:[{state:'miss'}]}) });
+      return {abort(){}};
+    }
+    return mock(r);
   };
   await quiz.go();
-  assert.equal(quiz.requests.length, 1, quiz.status());
-  const req = quiz.requests[0];
-  assert.equal(req.headers.Authorization, 'Bearer visual');
-  assert.ok(req.url.startsWith('https://vision.example/'));
-  assert.ok(!req.data.includes('特殊题干'));
-  assert.ok(req.data.includes('data:image/png'));
-  assert.match(ink.join(''), /特殊题干A\.甲B\.乙/);
-  assert.equal(doc.querySelector('input:checked')?.value, 'B', quiz.status());
+  assert.ok(quiz.requests.at(-1).messages,quiz.status());
+  const sent=quiz.requests.at(-1).messages[1].content;
+  assert.equal(typeof sent,'string');
+  assert.equal(JSON.parse(sent).question,'命中新题');
+  assert.equal(doc.querySelector('input:checked')?.value,'B',quiz.status());
   quiz.w.close();
-  console.log('PASS chapter fonts, 15 ordinary questions, mixed routing, missing font, iframe visual isolation');
+  console.log('PASS printed text OCR, iframe preview, integrity, caching, mixed bank routing, uncertain glyph skipped');
 }
 
 async function verifyLayout() {

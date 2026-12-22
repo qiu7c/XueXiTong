@@ -119,6 +119,70 @@ function media(video) {
   };
   return m;
 }
+async function verifyChapterFonts() {
+  const plain = mount('<div class="font-cxsecret">' +
+    Array.from({ length: 15 }, (_, i) => chapter('命中题' + i, i)).join('') + '</div>');
+  await plain.go();
+  assert.equal(plain.d.querySelectorAll('input:checked').length, 15, plain.status());
+  assert.ok(plain.requests.every(r => r.op === 'lookup_batch'));
+  plain.w.close();
+
+  const special = '<div class="font-cxsecret" style="font-family:font-cxsecret">' +
+    chapter('特殊题干', 1) + '</div>';
+  const only = mount(special);
+  await only.go();
+  assert.equal(only.requests.length, 0);
+  assert.match(only.status(), /配置视觉模型/);
+  only.$('#fontSetup').click();
+  assert.equal(only.$('#visionPanel').open, true);
+  assert.equal(only.$('#settings').hidden, false);
+  only.w.close();
+
+  const mixed = mount(special + chapter('命中正常题', 2));
+  await mixed.go();
+  assert.equal(mixed.d.querySelectorAll('input:checked').length, 1, mixed.status());
+  assert.equal(mixed.requests.length, 1);
+  assert.equal(mixed.requests[0].items.length, 1);
+  assert.equal(mixed.requests[0].items[0].question, '命中正常题');
+  mixed.w.close();
+
+  const vision = { 'cc-vision-v1': { url: 'https://vision.example/v1/chat/completions', key: 'visual', model: 'test' } };
+  const unavailable = mount(special, undefined, vision);
+  await unavailable.go();
+  assert.equal(unavailable.requests.length, 0);
+  assert.match(unavailable.status(), /特殊字体未加载/);
+  unavailable.w.close();
+
+  const quiz = mount('<iframe></iframe>', undefined, vision);
+  const doc = quiz.d.querySelector('iframe').contentDocument;
+  doc.body.innerHTML = special;
+  const ink = [];
+  doc.fonts = { load: async () => [{ status: 'loaded' }] };
+  const proto = doc.defaultView.HTMLCanvasElement.prototype;
+  proto.getContext = () => ({
+    measureText: () => ({ width: 32 }), fillRect() {}, fillText(s) { ink.push(s); }
+  });
+  proto.toDataURL = () => 'data:image/png;base64,TEST';
+  quiz.w.GM_xmlhttpRequest = r => {
+    quiz.requests.push(r);
+    quiz.w.setTimeout(() => r.onload({ status: 200, responseText: JSON.stringify({
+      choices: [{ message: { content: '{"picks":["B"]}' } }]
+    }) }), 1);
+    return { abort() {} };
+  };
+  await quiz.go();
+  assert.equal(quiz.requests.length, 1, quiz.status());
+  const req = quiz.requests[0];
+  assert.equal(req.headers.Authorization, 'Bearer visual');
+  assert.ok(req.url.startsWith('https://vision.example/'));
+  assert.ok(!req.data.includes('特殊题干'));
+  assert.ok(req.data.includes('data:image/png'));
+  assert.match(ink.join(''), /特殊题干A\.甲B\.乙/);
+  assert.equal(doc.querySelector('input:checked')?.value, 'B', quiz.status());
+  quiz.w.close();
+  console.log('PASS chapter fonts, 15 ordinary questions, mixed routing, missing font, iframe visual isolation');
+}
+
 async function verifyLayout() {
   const p = mount(chapter('命中题目', 1));
   for (const [tab, pane, action] of [
@@ -417,6 +481,7 @@ async function verifyFunctionalChanges() {
 }
 
 (async () => {
+  await verifyChapterFonts();
   await verifyLayout();
   await verifyCourseAndSearch();
   await verifyFunctionalChanges();

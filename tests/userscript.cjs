@@ -342,8 +342,13 @@ async function verifyChapterFonts() {
   assert.equal(doc.querySelector('input:checked'),null);
   ambiguous=true;
   await quiz.go();
-  assert.equal(quiz.requests.length,0);
-  assert.match(quiz.status(), /无法可靠识别/);
+  // 两个最优候选并列且距离超过旧版上限，仍按字表顺序取首个并提醒。
+  assert.equal(quiz.requests.length,1,quiz.status());
+  assert.equal(quiz.requests[0].items[0].question,'命中');
+  assert.match(quiz.status(),/请核对形近字 · 题干「命」/,quiz.status());
+  assert.equal(doc.querySelector('input:checked')?.value,'A');
+  doc.querySelector('input:checked').checked=false;
+  quiz.requests.length=0;
   ambiguous='near';
   await quiz.go();
   assert.match(quiz.status(),/请核对形近字/,quiz.status());
@@ -359,10 +364,12 @@ async function verifyChapterFonts() {
   assert.match(doc.querySelector('.clearfix').textContent,/样例/);
   doc.querySelector('input:checked').checked=false;
   doc.querySelector('.clearfix').append('新题');
+  ambiguous=true;
   quiz.w.GM_xmlhttpRequest = r => {
     const body=JSON.parse(r.data);
     if(body.op==='lookup_batch'){
       assert.equal(body.items[0].question,'命中新题');
+      assert.ok(!('ocrNote' in body.items[0]));
       r.onload({ status:200, responseText:JSON.stringify({protocol:2,state:'batch',results:[{state:'miss'}]}) });
       return {abort(){}};
     }
@@ -373,6 +380,9 @@ async function verifyChapterFonts() {
   const sent=quiz.requests.at(-1).messages[1].content;
   assert.equal(typeof sent,'string');
   assert.equal(JSON.parse(sent).question,'命中新题');
+  assert.match(JSON.parse(sent).ocrNote,/题干「命」/);
+  assert.doesNotMatch(sent,/data:image|样例|font-cxsecret/);
+  ambiguous=false;
   assert.equal(doc.querySelector('input:checked')?.value,'B',quiz.status());
   // 不启动课程循环，模拟用户手动提交后嵌套测验原地显示标准答案。
   quiz.w.GM_xmlhttpRequest = mock;
@@ -453,7 +463,7 @@ async function verifyChapterFonts() {
   disabled.w.close();
   console.log('PASS local OCR chapter and work auto-sync, official answers only, no duplicate or uncertain writes');
   quiz.w.close();
-  console.log('PASS printed text OCR, iframe preview, integrity, caching, mixed bank routing, uncertain glyph skipped');
+  console.log('PASS printed text OCR, iframe preview, integrity, caching, low-confidence bank lookup and text AI fallback');
 }
 
 async function verifyLayout() {

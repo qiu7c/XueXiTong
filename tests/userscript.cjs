@@ -268,6 +268,79 @@ async function verifyOptionTargets() {
   console.log('PASS custom chapter options, hidden metadata, selection confirmation, true locks and changes during lookup');
 }
 
+async function verifyCatalogProgress() {
+  const done='<span class="icon_Completed prevTips"><span class="prevHoverTips">已完成<i></i></span></span>';
+  const todo='<span class="catalog_points_yi prevTips"><span class="prevHoverTips">1个待完成任务点</span><span class="orangeNew">1</span></span>';
+  const count='<input class="jobUnfinishCount" type="hidden" value="1">';
+  const row=(id,status,active=false)=>'<div id="cur'+id+'" class="posCatalog_select'+(active?' posCatalog_active':'')+
+    '"><span class="posCatalog_name" onclick="getTeacherAjax()">'+id+'. 章节</span>'+status+'</div>';
+  const tree='<div id="coursetree">'+row(1,done,true)+row(2,done)+row(3,todo)+row(4,'')+
+    row(5,'<span class="prevHoverTips">2个待完成任务点</span>')+'</div>';
+  const p=mount(tree+'<video></video>');
+  const player=media(p.d.querySelector('video'));
+  const clicks=[];
+  for(const el of p.d.querySelectorAll('.posCatalog_name'))el.onclick=()=>{
+    clicks.push(el.parentNode.id);
+    p.d.querySelector('.posCatalog_active').classList.remove('posCatalog_active');
+    el.parentNode.classList.add('posCatalog_active');
+  };
+  p.$('#audit').click();
+  assert.match(p.$('#auditNote').textContent,/目录共 5 节，已完成 2 节，2 节还剩 3 项，另有 1 节进度未知/);
+  p.$('#nextMode').value='pending';
+  await p.start();
+  assert.equal(player.paused,true);
+  await p.advance(6);
+  assert.deepEqual(clicks,['cur3'],p.status());
+  await p.advance(2);
+  assert.equal(player.paused,false);
+  player.ended=true;
+  player.paused=true;
+  await p.advance(2);
+  await p.advance(6);
+  assert.match(p.status(),/等待任务完成/);
+  p.d.querySelector('#cur3 .catalog_points_yi').outerHTML=count+done;
+  await p.advance(2);
+  assert.deepEqual(clicks,['cur3','cur5'],p.status());
+  p.w.close();
+
+  const folded=mount('<input id="curChapterId" value="1">'+row(1,done)+
+    '<div class="firstLayer"><span class="posCatalog_title">展开</span></div>'+
+    '<div class="posCatalog_level" style="display:none">'+row(2,count+todo)+'</div>');
+  let opened=0;
+  folded.d.querySelector('.posCatalog_title').onclick=()=>folded.d.querySelector('.posCatalog_level').style.display='block';
+  folded.d.querySelector('#cur2 span').onclick=()=>opened++;
+  await folded.start();
+  await folded.advance(6);
+  assert.equal(opened,1,folded.status());
+  folded.w.close();
+
+  const first=mount('<div id="container"></div>');
+  first.d.querySelector('#container').innerHTML=tree;
+  await new Promise(resolve=>setTimeout(resolve,20));
+  assert.equal(first.$('#queueCount').textContent,'已完成 2 / 5 节');
+  assert.equal(first.$('#firstJob').hidden,false);
+  first.$('#autoFirst').checked=true;
+  let selected=0;
+  first.d.querySelector('#cur3 span').onclick=()=>selected++;
+  await first.start();
+  assert.equal(selected,1);
+  first.w.close();
+
+  const quiz=mount(tree+chapter('命中题目',1));
+  await quiz.start();
+  await quiz.advance(8);
+  assert.match(quiz.status(),/等待核对提交/);
+  quiz.w.close();
+
+  const locked=mount(row(1,done,true)+row(2,todo).replace('posCatalog_select','posCatalog_select locked'));
+  locked.d.querySelector('#cur2 span').onclick=()=>assert.fail('不能点击锁定章节');
+  await locked.start();
+  await locked.advance(6);
+  assert.match(locked.status(),/请手动切换/);
+  locked.w.close();
+  console.log('PASS catalog completion icons, counters, live refresh, pending jumps, folded chapters, locks and unsent quizzes');
+}
+
 async function verifyScreenshotOcr() {
   const crypto=require('node:crypto');
   const bytes=Uint8Array.of(9,8,7);
@@ -875,6 +948,7 @@ async function verifyFunctionalChanges() {
 }
 
 (async () => {
+  await verifyCatalogProgress();
   await verifyOptionVisibility();
   await verifyOptionTargets();
   await verifyScreenshotOcr();

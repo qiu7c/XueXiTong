@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CcのXueXiTong
 // @namespace    local.cx.deepseek.homework
-// @version      1.9.9
+// @version      1.9.10
 // @author       cc
 // @description  学习通课程播放、阅读翻页、章节测验、作业和考试。文字客观题先查公益题库，未命中再用个人 AI，填空和简答仅用个人 AI。核对后手动提交。
 // @downloadURL  https://raw.githubusercontent.com/qiu7c/XueXiTong/main/cc-xuexitong.user.js
@@ -1908,7 +1908,7 @@
     </button>
     <section hidden aria-label="CcのXueXiTong">
       <header title="拖动标题栏可移动面板">
-        <i>Cc</i><b>CcのXueXiTong</b><small>v1.9.9</small>
+        <i>Cc</i><b>CcのXueXiTong</b><small>v1.9.10</small>
         <span class="grip" aria-hidden="true"></span><button id="mini" title="收起面板" aria-label="收起面板">−</button>
       </header>
       <nav aria-label="助手功能">
@@ -3331,14 +3331,51 @@
     }
     let ownedJob=false,playing=null,unitChangedAt=0,nextAt=0,unitKey='',seenWork=false;
     let attempted=new WeakMap(),reviewed=new WeakMap(),pages=new WeakMap(),visited=new Set();
-    const courses=()=>[...document.querySelectorAll('[onclick^="getTeacherAjax"],.posCatalog_select .posCatalog_name')]
+    const chapterAction='[onclick^="getTeacherAjax"],.posCatalog_select .posCatalog_name,.posCatalog_active .posCatalog_name';
+    const courses=()=>[...(document.querySelector('#coursetree')||document).querySelectorAll(chapterAction)]
       .filter(el=>!el.parentElement?.closest('[onclick^="getTeacherAjax"]'));
     const chapterBox=el=>el?.closest('.posCatalog_select,.posCatalog_active,[id^="cur"]')||el?.parentElement;
-    const pendingCount=el=>{
-      const counter=chapterBox(el)?.querySelector('.jobUnfinishCount');
-      const value=counter?.value?.trim()||text(counter);
-      return /^\d+$/.test(value||'')?Number(value):null;
-    };
+    function currentChapter(catalog=courses()){
+      const id=document.querySelector('#curChapterId')?.value;
+      return catalog.find(el=>el.closest('.posCatalog_active'))||
+        (id?catalog.find(el=>chapterBox(el)?.id==='cur'+id):undefined);
+    }
+    function chapterProgress(el){
+      const box=chapterBox(el);
+      // 独立入口没有章节容器时，不能借用同级其他章节的完成标记。
+      if(!box||box===document.body||(!box.matches('.posCatalog_select,.posCatalog_active,[id^="cur"]')&&
+          box.querySelectorAll(chapterAction).length>1))return {};
+      const tip=box.querySelector('.prevHoverTips');
+      const label=(text(tip)||box.querySelector('.prevTips')?.title||'').replace(/\s+/g,'');
+      const done=!!box.querySelector('.icon_Completed')||label==='已完成';
+      const counter=box.querySelector('.jobUnfinishCount');
+      const badge=text(box.querySelector('.catalog_points_yi .orangeNew'));
+      const number=label.match(/^(\d+)个(?:待完成|未完成)任务点$/)?.[1];
+      const value=[badge,number,counter?.value?.trim(),text(counter)].find(v=>/^\d+$/.test(v||''));
+      // 已完成图标可能替换了橙色角标，但旧的隐藏计数仍留在页面。
+      if(done)return box.querySelector('.catalog_points_yi')?{}:{done:true,marked:true};
+      if(value!==undefined)return Number(value)?{pending:true,count:Number(value)}:{done:true};
+      if(/^(?:待完成|未完成)(?:任务点)?$/.test(label))return {pending:true};
+      return {};
+    }
+    const firstPending=()=>courses().find(el=>chapterProgress(el).pending&&!chapterLocked(el));
+    const chapterLocked=el=>!!el.closest('.locked,.lock,.disabled,[aria-disabled="true"],[disabled]')||
+      !!chapterBox(el)?.querySelector('.icon_Lock,.icon_locked');
+    function revealChapter(el){
+      if(chapterLocked(el))return false;
+      // 折叠章节由学习通自己的标题按钮展开，再确认实际入口可用。
+      const levels=[];
+      for(let level=el.closest('.posCatalog_level');level;level=level.parentElement?.closest('.posCatalog_level')){
+        levels.unshift(level);
+      }
+      for(const level of levels){
+        if(visible(level))continue;
+        const title=level.previousElementSibling?.querySelector('.posCatalog_title');
+        if(!available(title))return false;
+        title.click();
+      }
+      return available(el);
+    }
     const available=el=>el&&!el.matches(':disabled,.disabled,.swiper-button-disabled,[aria-disabled="true"],.lock,.locked')&&visible(el);
     const firstEntry=()=>[...document.querySelectorAll(entrySelector)].find(el=>!el.closest('li.list')?.querySelector('.finished')&&available(el));
     const courseId=()=>{
@@ -3417,17 +3454,22 @@
       return null;
     }
     function auditCatalog(){
-      const all=courses(),missing=[],unknown=[],done=[];
-      let remaining=0;
+      const all=courses(),missing=[],unknown=[],done=[],progress=new Map();
+      let remaining=0,exact=true;
       for(const chapter of all){
-        const count=pendingCount(chapter);
-        if(count===null)unknown.push(chapter);
-        else if(count){missing.push(chapter);remaining+=count;}
-        else done.push(chapter);
+        const status=chapterProgress(chapter);
+        progress.set(chapter,status);
+        if(status.done)done.push(chapter);
+        else if(status.pending){
+          missing.push(chapter);
+          if(status.count)remaining+=status.count;
+          else exact=false;
+        }else unknown.push(chapter);
       }
-      const note=all.length?'目录共 '+all.length+' 节，'+missing.length+' 节还剩 '+remaining+' 项'+
+      const pending=exact&&missing.length?missing.length+' 节还剩 '+remaining+' 项':missing.length+' 节未完成';
+      const note=all.length?'目录共 '+all.length+' 节，已完成 '+done.length+' 节，'+pending+
         (unknown.length?'，另有 '+unknown.length+' 节进度未知':''):'未读取到章节目录，请在课程目录页核对。';
-      return {missing,unknown,done,note};
+      return {missing,unknown,done,note,progress};
     }
     function eligibleMedia(el,index){
       const item=taskInfo(el,index);
@@ -3470,6 +3512,7 @@
       $('#draft').hidden=!questions.some(isChapterQuestion);
       $('#draft').disabled=busy||testing||verifying;
       const entries=[];
+      let chapterSummary='';
       const seenTasks=new Set();
       const add=(element,label,done=false)=>entries.push({element,label,done});
       if(pointsPage()){
@@ -3517,10 +3560,12 @@
           add(frame,String(item.property?.name||item.property?.title||'任务点').slice(0,40)+' · 请核对加载状态');
         }
         const audit=auditCatalog();
+        if(audit.progress.size)chapterSummary='已完成 '+audit.done.length+' / '+audit.progress.size+' 节';
         if($('#auditNote').textContent!==audit.note)$('#auditNote').textContent=audit.note;
         for(const chapter of [...audit.missing,...audit.unknown,...audit.done]){
-          const count=pendingCount(chapter);
-          add(chapter,(text(chapter)||'章节').slice(0,42)+(count===null?' · 进度未知':count?' · 剩余 '+count+' 项':''),count===0);
+          const {count,pending,done}=audit.progress.get(chapter);
+          const status=done?'已完成':count?'剩余 '+count+' 项':pending?'未完成':'进度未知';
+          add(chapter,(text(chapter)||'章节').slice(0,42)+' · '+status,!!done);
         }
       }
       if(queueCache.length===entries.length&&entries.every((x,i)=>{
@@ -3529,7 +3574,7 @@
       queueCache=entries;
       $('#queueTitle').dataset.ready='1';
       $('#queueTitle').textContent=pointsPage()?'积分课与记录':'任务与记录';
-      $('#queueCount').textContent=entries.length?'待处理 '+entries.filter(e=>!e.done).length+' / '+entries.length:'暂无任务';
+      $('#queueCount').textContent=chapterSummary||(entries.length?'待处理 '+entries.filter(e=>!e.done).length+' / '+entries.length:'暂无任务');
       $('#queueList').replaceChildren(...entries.map(({element,label,done},i)=>{
         const btn=document.createElement('button');
         btn.textContent=(done?'✓ ':'')+(i+1)+'. '+label;
@@ -3749,7 +3794,7 @@
     function stopCourse(label,note,el=null,leaving=false){
       if(!leaving){
         if(pointChild){
-          sendPoint(label==='本页学习结束'&&courses().length&&courses().every(el=>pendingCount(el)===0)?'complete':'pause');
+          sendPoint(label==='本页学习结束'&&courses().length&&courses().every(el=>chapterProgress(el).done)?'complete':'pause');
           pointChild=null;
         }
         clearSession();
@@ -3770,11 +3815,12 @@
     function activeLesson(){
       const active=document.querySelector('.posCatalog_active');
       const tab=document.querySelector('#prev_tab .prev_ul li.active,.prev_ul li.active');
-      return (document.querySelector('#curChapterId')?.value||active?.id||text(active))+'|'+text(tab)+'|'+location.pathname;
+      const label=active?.id||text(active?.querySelector('.posCatalog_name,[onclick^="getTeacherAjax"]')||active);
+      return [document.querySelector('#curChapterId')?.value,label,tab?.id,text(tab),location.pathname].join('|');
     }
     let switchingFrom=null;
-    function navigate(el,description){
-      if(!available(el))return stopCourse('请手动切换','下一项未开放或需要手动操作。',el);
+    function navigate(el,description,chapter=false){
+      if(chapter?!revealChapter(el):!available(el))return stopCourse('请手动切换','下一项未开放或需要手动操作。',el);
       if(visited.has(el))return stopCourse('已暂停切换','已访问过该入口，避免重复跳转。',el);
       visited.add(el);
       lessonMemo.clear();attempted=new WeakMap();
@@ -3786,18 +3832,18 @@
       courseMessage('正在切换',description,el);
       el.click();
     }
-    function nextLesson(){
+    function nextLesson(skipCompleted=false){
       if(course.nextMode==='stay')return stopCourse('本页学习结束','已按设置留在本页，请核对平台记录。');
       const tabs=[...document.querySelectorAll('.prev_ul li')],tab=tabs.findIndex(x=>x.matches('.active'));
-      if(tab>=0&&tabs[tab+1])return navigate(tabs[tab+1],'下一任务页');
-      const catalog=courses(),i=catalog.findIndex(el=>el.closest('.posCatalog_active'));
-      const active=catalog[i];
-      if(active&&pendingCount(active)>0&&nextAt&&Date.now()-nextAt>Number(course.taskWait)*1000)
+      if(!skipCompleted&&tab>=0&&tabs[tab+1])return navigate(tabs[tab+1],'下一任务页');
+      const catalog=courses(),active=currentChapter(catalog),i=catalog.indexOf(active);
+      const status=chapterProgress(active);
+      if(status.pending&&nextAt&&Date.now()-nextAt>Number(course.taskWait)*1000)
         return stopCourse('进度未更新','目录仍有未完成项目，请核对任务后继续。',active);
-      if(active&&pendingCount(active)>0)
-        return courseMessage('等待任务完成','目录仍显示 '+pendingCount(active)+' 个未完成任务，等待平台更新。',active);
-      const next=i<0?null:catalog.slice(i+1).find(el=>course.nextMode==='next'||pendingCount(el)>0);
-      if(next)return navigate(next,text(next).slice(0,65)||'下一章');
+      if(status.pending)
+        return courseMessage('等待任务完成','目录仍有未完成任务，等待平台更新。',active);
+      const next=i<0?null:catalog.slice(i+1).find(el=>course.nextMode==='next'||chapterProgress(el).pending);
+      if(next)return navigate(next,text(next).slice(0,65)||'下一章',true);
       const button=document.querySelector('.nodeItem.r i,.nextChapter,.next_chapter,#nextChapter');
       if(course.nextMode==='next'&&available(button))return navigate(button,'下一节');
       const audit=auditCatalog();
@@ -3999,9 +4045,13 @@
       const videoQuiz=questions.filter(el=>isVideoQuiz(el)&&!visible(el.querySelector('#videoquiz-continue')));
       if(videoQuiz.length)return handleQuiz(videoQuiz);
       if(popup)return courseMessage('等待视频弹题','请手动完成弹题或点击继续播放。',popup);
+      const current=currentChapter(),progress=chapterProgress(current);
+      // 仅在整节已明确完成时跳过复播。零计数也可能是非任务点，顺序学习仍按原设置处理。
+      const skipCompleted=progress.done&&(progress.marked||course.nextMode==='pending')&&
+        !course.reviewMedia&&!course.optionalMedia&&course.nextMode!=='stay';
       const index=attachmentIndex(docs);
       const candidates=find('video,audio').filter(el=>!el.closest('.questionLi,.Zy_TItle,.ans-videoquiz,.swiper-container,[hidden]'));
-      const mediaList=candidates.filter(el=>eligibleMedia(el,index));
+      const mediaList=skipCompleted?[]:candidates.filter(el=>eligibleMedia(el,index));
       if(candidates.length&&!mediaList.length)seenWork=true;
       const mediaTask=mediaList.find(el=>!el.ended&&!el.paused)||mediaList.find(el=>!el.ended);
       if(mediaList.length)seenWork=true;
@@ -4027,7 +4077,7 @@
         return root&&!isChapterResult(root);
       });
       if(unknown)return courseMessage('测验需手动处理','存在无法自动处理的题目，请完成并提交。',unknown);
-      if(course.readDocs){
+      if(!skipCompleted&&course.readDocs){
         for(const doc of docs){
           if(doc.querySelector('.swiper-container,#reader,#img.imglook')||/\/ztnodedetailcontroller\/visitnodedetail/i.test(doc.location.pathname)){
             seenWork=true;
@@ -4035,23 +4085,23 @@
           }
         }
       }
-      const link=find('#hyperlink').find(el=>!followed.has(el));
+      const link=!skipCompleted&&find('#hyperlink').find(el=>!followed.has(el));
       if(link){
         courseMessage('链接任务','请点击页面中的链接完成任务，助手不会打开外部网站。',link);
         return;
       }
       if(mediaTask)return courseMessage('请手动播放','已关闭音视频连续播放。',mediaTask);
-      const current=courses().find(el=>el.closest('.posCatalog_active'));
       if(!seenWork&&!current&&firstEntry())return stopCourse('请选择章节','点击「首个未完成章节」进入课程后开始学习。',firstEntry());
-      if(!seenWork&&pendingCount(current)!==0){
+      if(!seenWork&&!progress.done){
         const elapsed=Date.now()-unitChangedAt;
         if(elapsed>=Number(course.taskWait)*1000)return stopCourse('加载超时','暂无可识别任务。跨域内容请在对应页面操作，或增加任务等待时间。',current);
         return courseMessage('等待加载','正在查找任务点…',current);
       }
       if(!nextAt)nextAt=Date.now()+5000;
       if(Date.now()<nextAt||Date.now()-unitChangedAt<4500)
-        return courseMessage('等待进度更新','核对平台状态后尝试切换下一项。');
-      nextLesson();
+        return skipCompleted?courseMessage('本节已完成','已读到目录完成标记，准备切换。',current):
+          courseMessage('等待进度更新','核对平台状态后尝试切换下一项。');
+      nextLesson(skipCompleted);
     }
     async function courseCycle(epoch){
       if(!learning||epoch!==courseEpoch||deadlineReached())return;
@@ -4086,8 +4136,9 @@
     $('#courseFind').onclick=()=>{if(courseTarget)locate(courseTarget);};
     $('#courseSync').onclick=async()=>{show(false);await syncGrade(false,true);};
     $('#firstJob').onclick=()=>{
-      const first=courses().find(el=>pendingCount(el)>0&&available(el))||firstEntry();
+      const first=firstPending()||firstEntry();
       if(!first)return courseMessage('未找到未完成章节','请在目录中选择学习章节。');
+      if(!revealChapter(first))return courseMessage('请手动切换','请展开目录并检查章节是否开放。',first);
       first.click();first.scrollIntoView({block:'center'});
       courseMessage('已定位章节','请等待加载后点击开始学习。',first);
     };
@@ -4108,14 +4159,27 @@
       lessonMemo.clear();attempted=new WeakMap();pages=new WeakMap();visited=new Set();
       courseUI();
       if(course.autoFirst&&!resuming&&!pointsPage()){
-        const first=courses().find(el=>pendingCount(el)>0&&available(el));
-        if(first&&!first.closest('.posCatalog_active'))navigate(first,'首个未完成章节');
+        const first=firstPending();
+        if(first&&first!==currentChapter())navigate(first,'首个未完成章节',true);
       }
       return courseCycle(++courseEpoch);
     }
     $('#courseRun').onclick=()=>startCourse();
     if(courseHost){
       courseUI();
+      // 目录由平台异步替换。未开始学习时也刷新概览，学习中则由 courseStep 轮询。
+      let catalogTimer;
+      const catalogWatch=new MutationObserver(records=>{
+        if(learning||catalogTimer)return;
+        if(!records.some(r=>r.target.closest?.('#coursetree,.posCatalog_select,.posCatalog_active')||
+            [...r.addedNodes,...r.removedNodes].some(n=>n.matches?.('#coursetree,.posCatalog_select')||
+              n.querySelector?.('#coursetree,.posCatalog_select'))))return;
+        catalogTimer=setTimeout(()=>{
+          catalogTimer=0;
+          if(!learning)courseUI();
+        },180);
+      });
+      catalogWatch.observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['class','value']});
       trackLinks(document);
       document.addEventListener('visibilitychange',deadlineReached);
       window.addEventListener('pagehide',()=>{if(learning){saveSession(true);stopCourse('学习已暂停','页面已离开。',null,true);}});

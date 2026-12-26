@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CcのXueXiTong
 // @namespace    local.cx.deepseek.homework
-// @version      1.9.8
+// @version      1.9.9
 // @author       cc
 // @description  学习通课程播放、阅读翻页、章节测验、作业和考试。文字客观题先查公益题库，未命中再用个人 AI，填空和简答仅用个人 AI。核对后手动提交。
 // @downloadURL  https://raw.githubusercontent.com/qiu7c/XueXiTong/main/cc-xuexitong.user.js
@@ -834,6 +834,17 @@
     if(!png)throw Error('生成 OCR 局部图片失败');
     return {png:await png.arrayBuffer(),multi:y>0};
   }
+  // 题库精确匹配。仅当纯中文行的每个标点位置与含义都吻合时，恢复原排版，不复制原字形。
+  function alignOcrPunctuation(line,raw){
+    const compact=line.replace(/ /g,'');
+    const chinese=/^[\p{Script=Han}，；：！？（）,;:!?()。、]+$/u;
+    if(!chinese.test(raw)||!chinese.test(compact))return line;
+    const pattern=s=>s.replace(/\p{Script=Han}/gu,'#').normalize('NFKC');
+    if(pattern(compact)!==pattern(raw))return line;
+    const source=Array.from(raw);
+    return Array.from(compact,(ch,i)=>/\p{Script=Han}/u.test(ch)?ch:source[i]).join('');
+  }
+
   async function screenshotQuestion(q,getEngine,active,notify){
     const doc=q.root.ownerDocument;
     const check=()=>{
@@ -866,7 +877,7 @@
       let line=(value||'').trim().replace(/\s+/g,' ')
         .replace(/(?<=[\p{Script=Han}，。、；：（）！？]) +(?=[\p{Script=Han}，。、；：（）！？])/gu,'');
       if(!line||/[\uFFFD\uE000-\uF8FF]/.test(line))throw Error((i?'选项 '+q.options[i-1].label:'题干')+' OCR 未读出有效文字');
-      lines.push(line);
+      lines.push(alignOcrPunctuation(line,raw[i]));
     }
     check();
     const [question,...answers]=lines;
@@ -1368,6 +1379,8 @@
       }catch{finish('请求未发出，请检查地址和访问权限');}
     });
   }
+  // 字形识别和截图 OCR 都生成纯文字 payload。原始字形仅用于本地核对页面变化。
+  const bankEligible=q=>!!q&&(!q.print||!!q.original)&&!needsVision(q)&&Object.hasOwn(names,q.type)&&!privateType(q.root);
   function sharedAnswer(q,entry){
     if(entry?.state==='invalid')throw Error('题库无法识别题目或选项，请手动核对');
     if(entry.state==='miss')return {hit:false};
@@ -1895,7 +1908,7 @@
     </button>
     <section hidden aria-label="CcのXueXiTong">
       <header title="拖动标题栏可移动面板">
-        <i>Cc</i><b>CcのXueXiTong</b><small>v1.9.8</small>
+        <i>Cc</i><b>CcのXueXiTong</b><small>v1.9.9</small>
         <span class="grip" aria-hidden="true"></span><button id="mini" title="收起面板" aria-label="收起面板">−</button>
       </header>
       <nav aria-label="助手功能">
@@ -1983,7 +1996,7 @@
               <select id="fontMode" aria-label="特殊字体识别方式">
                 <option value="auto">自动 · 字形失败后截图 OCR</option>
                 <option value="glyph">仅用 OCS 字形识别</option>
-                <option value="ocr">直接截图 OCR · 文字 AI</option>
+                <option value="ocr">直接截图 OCR</option>
               </select>
               <div id="fontText" hidden></div>
             </div>
@@ -3013,8 +3026,8 @@
           task.leader=unique.get(task.key);
         }else unique.set(task.key,task);
       }
-      const choices=tasks.filter(t=>!t.error&&t.q&&!t.q.screenshot&&!needsVision(t.q)&&!privateType(t.el)&&!t.leader&&!t.cached);
-      if(!canAsk&&!vision&&!choices.length&&!tasks.some(t=>t.cached||t.error)){show(true);feedback(ocrCount?'截图 OCR 已读出文字，请配置个人文字 AI 后再开始。':'填空、简答和复杂题不查公益题库，请配置个人 AI 后再开始。',true);return;}
+      const choices=tasks.filter(t=>!t.error&&bankEligible(t.q)&&!t.leader&&!t.cached);
+      if(!canAsk&&!vision&&!choices.length&&!tasks.some(t=>t.cached||t.error)){show(true);feedback('填空、简答和复杂题不查公益题库，请配置个人 AI 后再开始。',true);return;}
       if(!canAsk&&!vision&&!b.enabled&&!tasks.some(t=>t.cached)){show('bank');bankMsg('勾选启用并保存即可查客观题。填空、简答和复杂题需要个人 AI。');return;}
       const useBank=b.enabled&&choices.length>0;
       $('#log').replaceChildren();
@@ -3051,7 +3064,7 @@
           try{
             if(task.error)continue;
             const q=task.q;
-            if(q.screenshot||q.print&&!q.original||privateType(task.el)||needsVision(q)||!Object.hasOwn(names,q.type))throw Error('题型已变化，不查库');
+            if(!bankEligible(q))throw Error('题型已变化，不查库');
             const length=encoder.encode(q.payload).length+1;
             if(length>60000)throw Error('题目超出查库大小限制，已留空');
             if(!batches.length||batches[batches.length-1].length>=size||bytes+length>60000){
@@ -3192,7 +3205,7 @@
           if(!current(el))return null;
           if(error)throw error;
           if(privateType(el)&&!canAsk&&!vision)return {blank:true};
-          if(useBank&&!q.screenshot&&!needsVision(q)&&!privateType(el)){
+          if(useBank&&bankEligible(q)){
             if(!q||!sameContent(read(el),q))throw Error('查库后题目已变化，请重新识别');
             if(entry?.state==='miss'&&!canAsk)return {blank:true};
             if(entry){

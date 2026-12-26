@@ -273,10 +273,12 @@ async function verifyScreenshotOcr() {
   const bytes=Uint8Array.of(9,8,7);
   const digest=crypto.createHash('sha256').update(bytes).digest('hex');
   const source=script.replace(/const ocrFiles=\[[\s\S]*?\];/,s=>s.replace(/[0-9a-f]{64}/g,digest));
-  const special='<div class="font-cxsecret" style="font-family:font-cxsecret">'+chapter('原始字形',1)+'</div>';
-  function setup(mode='auto',action='ok'){
+  const special='<div class="font-cxsecret" style="font-family:font-cxsecret">'+chapter('原始字形？',1)+'</div>';
+  function setup(mode='auto',action='ok',{key='mock',bank=true,only=false}={}){
     const stats={fonts:0,files:0,captures:[],closed:0};
-    const scene=mount(special+chapter('命中普通题',2),undefined,{'cc-font-mode-v1':mode},w=>{
+    const scene=mount(special+(only?'':chapter('命中普通题',2)),undefined,{
+      'cc-font-mode-v1':mode,'cc-public-ai-v1':{key,gap:0},'cc-public-bank-v1':{enabled:bank,parallel:1}
+    },w=>{
       const send=w.GM_xmlhttpRequest;
       w.GM_xmlhttpRequest=req=>{
         if(req.method!=='GET')return send(req);
@@ -304,7 +306,7 @@ async function verifyScreenshotOcr() {
         cb({arrayBuffer:async()=>new ArrayBuffer(8)});
       };
       w.Worker=class {
-        constructor(){this.answers=['本 地 题 干','选 项 一','选 项 二'];}
+        constructor(){this.answers=[action==='hit'?'命 中 截 图 题':'本 地 题 干 ?','选 项 一','选 项 二'];}
         postMessage(task){
           if(task.models)return this.onmessage({data:{ready:true}});
           if(action==='stop')return void scene.go();
@@ -320,21 +322,46 @@ async function verifyScreenshotOcr() {
   await page.$('#fontPreview').onclick();
   assert.match(page.$('#fontText').textContent,/本地题干/);
   assert.equal(page.requests.length,0);
-  assert.deepEqual(page.stats.captures,['原始字形','甲','乙']);
+  assert.deepEqual(page.stats.captures,['原始字形？','甲','乙']);
   await page.go();
   assert.match(page.status(),/截图 OCR/);
-  const bank=page.requests.find(r=>r.op==='lookup_batch');
-  assert.deepEqual(bank.items.map(q=>q.question),['命中普通题']);
+  assert.deepEqual(page.requests.map(r=>r.op||'ai'),['lookup_batch','ai']);
+  const [ocr,ordinary]=page.requests[0].items;
+  assert.deepEqual(ocr,{type:'单选题',question:'本地题干？',choices:{A:'选项一',B:'选项二'}});
+  assert.equal(ordinary.question,'命中普通题');
   const sent=page.requests.find(r=>r.messages).messages[1].content;
   assert.equal(typeof sent,'string');
   const q=JSON.parse(sent);
-  assert.equal(q.question,'本地题干');
+  assert.equal(q.question,'本地题干？');
   assert.deepEqual(q.choices,{A:'选项一',B:'选项二'});
   assert.doesNotMatch(sent,/原始字形|data:image|base64|font-cxsecret/);
   assert.equal(page.d.querySelector('input:checked').value,'B');
   assert.equal(page.stats.closed,2);
   assert.equal(page.stats.fonts,2);
   page.w.close();
+
+  for(const [mode,key] of [['auto',''],['ocr','mock']]){
+    const hit=setup(mode,'hit',{key,only:true});
+    await hit.go();
+    assert.deepEqual(hit.requests.map(r=>r.op),['lookup_batch']);
+    assert.equal(hit.requests[0].items[0].question,'命中截图题');
+    assert.equal(hit.d.querySelector('input:checked')?.value,'A',hit.status());
+    assert.match(hit.status(),/题库命中 1 题 · AI 请求 0 次/);
+    hit.w.close();
+  }
+  const miss=setup('ocr','ok',{key:'',only:true});
+  await miss.go();
+  assert.deepEqual(miss.requests.map(r=>r.op),['lookup_batch']);
+  assert.equal(miss.d.querySelector('input:checked'),null);
+  assert.match(miss.status(),/未配置 AI/);
+  miss.w.close();
+
+  const disabled=setup('ocr','hit',{bank:false,only:true});
+  await disabled.go();
+  assert.equal(disabled.requests.length,1);
+  assert.ok(disabled.requests[0].messages);
+  assert.equal(disabled.d.querySelector('input:checked')?.value,'B',disabled.status());
+  disabled.w.close();
 
   for(const action of ['corrupt','empty','change','stop']){
     const p=setup('ocr',action);
@@ -349,7 +376,7 @@ async function verifyScreenshotOcr() {
   await off.go();
   assert.equal(off.stats.files,0);
   off.w.close();
-  console.log('PASS OCR fallback, preview, text-only AI, resource integrity, cancellation, question changes and bank isolation');
+  console.log('PASS screenshot OCR bank-first lookup, keyless hits, text-only AI on miss, disabled bank, preview, integrity, cancellation and changes');
 }
 
 async function verifyChapterFonts() {

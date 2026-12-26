@@ -1,6 +1,6 @@
 # CcのXueXiTong
 
-[安装或更新油猴脚本](https://raw.githubusercontent.com/qiu7c/XueXiTong/main/cc-xuexitong.user.js) · v1.9.8 · 作者 cc
+[安装或更新油猴脚本](https://raw.githubusercontent.com/qiu7c/XueXiTong/main/cc-xuexitong.user.js) · v1.9.9 · 作者 cc
 
 先在浏览器启用 Tampermonkey，打开上面的链接确认安装，再刷新学习通网页。脚本的更新地址指向本仓库的 main 分支。
 
@@ -77,7 +77,11 @@ v1.9.7 起，脚本按测验所在的文档提取内嵌字体，对题干和选�
 - **仅用 OCS 字形识别** 不加载截图 OCR。识别失败时显示原因。
 - **直接截图 OCR** 适合字形表可以返回候选但实际读错字的情况。可先点「预览识别」核对文字，再开始作答。
 
-脚本用当前题目所在页面已加载的字体，把可见题干和各选项分别绘制到本地画布。无需共享屏幕。原生选项编号由页面提供。图片只在浏览器里处理，OCR 结果直接交给个人文字 AI，按原有设置计费，不查询或写入公益题库。批改同步仍只使用独立校验的标准答案。
+脚本用当前题目所在页面已加载的字体，把可见题干和各选项分别绘制到本地画布。无需共享屏幕。原生选项编号由页面提供。图片只在浏览器里处理。
+
+启用公益题库后，自动切换和直接截图两种模式都会先用识别出的题型、题干和选项文字批量查库。命中时直接填写，不消耗 AI Token。未命中时才调用个人文字 AI，没配置 AI 就留空。关闭题库时直接使用个人文字 AI。
+
+截图和 OCR 候选文字不会直接写入题库。批改同步仍只使用独立校验的标准答案。
 
 OCR 使用 [Tesseract.js Core](https://github.com/naptha/tesseract.js-core) 6.0.0 的 WebAssembly 接口，加载简体中文和英文模型，无需额外密钥。首次使用请允许油猴访问 `cdn.jsdelivr.net` 下载合计约 8.6 MB 的资源。脚本校验下载内容并尝试缓存，下载请求不带题目。浏览器需支持 Worker、WebAssembly 和 DecompressionStream。
 

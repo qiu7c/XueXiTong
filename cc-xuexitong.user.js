@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CcのXueXiTong
 // @namespace    local.cx.deepseek.homework
-// @version      1.9.5
+// @version      1.9.6
 // @author       cc
 // @description  学习通课程播放、阅读翻页、章节测验、作业和考试。文字客观题先查公益题库，未命中再用个人 AI，填空和简答仅用个人 AI。核对后手动提交。
 // @downloadURL  https://raw.githubusercontent.com/qiu7c/XueXiTong/main/cc-xuexitong.user.js
@@ -162,9 +162,9 @@
     }
     for(const group of groups.values()){
       if(group.length<2||group.some(row=>row.querySelector(media)))continue;
-      const live=group.filter(row=>visible(row)&&visible(optionContent(row)));
+      const live=group.filter(row=>visible(optionContent(row)));
       if(live.length!==1)continue;
-      for(const row of group)if(row!==live[0]&&!visible(row))ignored.add(row);
+      for(const row of group)if(row!==live[0]&&!visible(optionContent(row)))ignored.add(row);
     }
     return ignored.size?rows.filter(row=>!ignored.has(row)):rows;
   }
@@ -542,8 +542,7 @@
         if(score<first){second=first;first=score;best=i;}
         else if(score<second)second=score;
       }
-      // 形近字或表外字不猜，避免把不可靠文字用于查库。
-      const match=first<=54&&first<second&&first<=second*0.8?String.fromCodePoint(table.codes[best]):null;
+      const match={char:String.fromCodePoint(table.codes[best]),first,second};
       seen.set(key,match);
       return match;
     }
@@ -553,17 +552,41 @@
       ctx.fillText(ch,(size-ctx.measureText(ch).width)/2,size*0.8);
       return ctx.getImageData(0,0,size,size).data;
     }
-    return (ch,family)=>{
+    const cache=new Map();
+    function identify(ch){
+      // OCS 双回退检测。未被章节字体覆盖的字符按原文保留。
+      const face='"font-cxsecret", ';
+      const a=draw(ch,face+'serif',160),b=draw(ch,face+'sans-serif',160);
+      let diff=0,ink=false;
+      for(let i=3;i<a.length;i+=4){
+        if(a[i]>40)ink=true;
+        diff+=Math.abs(a[i]-b[i]);
+        if(diff>=1000)return {char:ch};
+      }
+      if(!ink)return {char:ch};
+      // 部分环境的两种系统回退字体相同，再和无章节字体的绘制结果比一次。
+      const plain=draw(ch,'sans-serif',160);
+      for(let i=3;i<b.length;i+=4)if(b[i]!==plain[i])return recognize(draw(ch,face+'sans-serif',480));
+      return {char:ch};
+    }
+    return (ch,family,warnings)=>{
       if(!ch.trim()||!specialFamily(family))return ch;
-      // 页面字体未覆盖的标点、数字等由系统字体显示，直接保留。
-      const fallback=family.split(',').filter(f=>!specialFamily(f)).join(',')||'sans-serif';
-      const a=draw(ch,family,80),b=draw(ch,fallback,80);
-      for(let i=3;i<a.length;i+=4)if(a[i]!==b[i])return recognize(draw(ch,family,480));
-      return ch;
+      if(!cache.has(ch))cache.set(ch,identify(ch));
+      const {char,first,second}=cache.get(ch);
+      if(first===undefined)return char;
+      // 全半角数字、字母、标点匹配时保留原文宽度，避免 1 和 １ 导致整题失败。
+      if(first<=54&&/^[!-~！-～]$/u.test(ch)&&ch.normalize('NFKC')===char.normalize('NFKC'))return ch;
+      if(first<=54&&first<second&&first<=second*0.8)return char;
+      // 作答可用唯一近似候选。批改同步不传 warnings，始终严格。
+      if(warnings&&first<second&&first<=72&&char!=='\0'){
+        warnings.add(char);
+        return char;
+      }
+      return null;
     };
   }
 
-  async function recognizeLines(doc,print,reader,active){
+  async function recognizeLines(doc,print,reader,active,warnings=null){
     const runs=print.flat();
     if(runs.reduce((n,[s])=>n+s.length,0)>3000)throw Error('题目过长，请人工核对');
     const sample=runs.filter(([,font])=>specialFamily(font)).map(([s])=>s).join('');
@@ -584,8 +607,11 @@
           since=performance.now();
         }
         if(!active())throw Error('已停止');
-        const value=reader(ch,font);
-        if(!value)throw Error('有字形无法可靠识别，已留空，请手动核对');
+        const value=reader(ch,font,warnings);
+        if(!value){
+          const where=lines.length?'第 '+lines.length+' 个选项':'题干';
+          throw Error(where+'第 '+([...result].length+1)+' 字无法可靠识别，请手动核对');
+        }
         result+=value;
       }
       lines.push(result.replace(/\s+/g,' ').trim());
@@ -593,7 +619,9 @@
     return lines;
   }
   async function recognizeQuestion(q,reader,active){
-    const lines=await recognizeLines(q.root.ownerDocument,q.print,reader,active);
+    const warnings=new Set();
+    const lines=await recognizeLines(q.root.ownerDocument,q.print,reader,active,warnings);
+    const glyphNote=warnings.size?'请核对形近字「'+[...warnings].join('、')+'」':'';
     const question=titleText(lines[0].replace(/^\d+\s*(?=【)/,''));
     const choices={};
     q.options.forEach((o,i)=>{
@@ -605,7 +633,7 @@
     if(!question||values.some(v=>!v)||new Set(values).size!==values.length||
        /[\uFFFD\uE000-\uF8FF]/.test(question+values.join('')))throw Error('识别结果不完整，请人工核对');
     if(!q.root.isConnected||!sameContent(read(q.root),q))throw Error('识别时题目已变化，请重试');
-    return {...q,original:q.payload,payload:JSON.stringify({type:names[q.type],question,choices}),
+    return {...q,glyphNote,original:q.payload,payload:JSON.stringify({type:names[q.type],question,choices}),
       options:q.options.map(o=>({...o,answer:choices[o.label]}))};
   }
   function prepareVisual(root,title){
@@ -688,7 +716,6 @@
       const why=hiddenReason(el);
       if(why)throw Object.assign(Error('选项 '+label+' · '+part+'不可见（'+why+'），请展开后重试'),{waitForOption:true});
     };
-    if(examPage||courseHost||root.closest('.TiMu'))checkDisplay(row,'选项行');
     const locked='[disabled],[aria-disabled="true"],[aria-readonly="true"],[inert],.disabled';
     if(row.closest(locked))fail('选项行已禁用，已跳过');
     const control=row.control||row.querySelector(native);
@@ -696,14 +723,16 @@
     const chapter=!examPage&&root.closest('.TiMu')&&row.matches('li')&&
       content.matches('.after,label:not(.before)');
     const blocked=control?.matches(':disabled,[aria-disabled="true"],[inert]');
+    if(!chapter&&(examPage||courseHost||root.closest('.TiMu')))checkDisplay(row,'选项行');
     if(chapter){
+      // 与 OCS 一样，以选项正文为点击目标，不依赖 li 自身是否占据布局。
       checkDisplay(content,'选项文字');
       if(content.closest(locked))fail('选项文字已禁用，已跳过');
-      // 只使用页面本身提供的独立选项入口，不修改 disabled，也不重复点击。
+      // 控件已禁用时，只允许页面上明确提供的独立交互入口。
       const interactive=row.matches('[role="radio"],[role="checkbox"],[aria-checked],[onclick]')||
         content.matches('[onclick],[role="radio"],[role="checkbox"],[aria-checked]')||
         typeof row.onclick==='function'||typeof content.onclick==='function';
-      if(interactive&&(!blocked||(!content.contains(control)&&!control.contains(content)))){
+      if(!blocked||interactive&&!content.contains(control)){
         if(row.ownerDocument.defaultView.getComputedStyle(content).pointerEvents==='none'){
           if(row.ownerDocument.defaultView.getComputedStyle(row).pointerEvents==='none')fail('选项行不可点击');
           return row;
@@ -825,7 +854,7 @@
   }
   // 缓存只存文字和选项编号，不保留旧页面控件。题型、材料、选项顺序和查库权限都必须相同。
   function reuseKey(q){
-    if(q.personal||q.print&&!q.original||needsVision(q)||q.payload.length>32000)return '';
+    if(q.personal||q.glyphNote||q.print&&!q.original||needsVision(q)||q.payload.length>32000)return '';
     return (privateType(q.root)?'private:':'bank:')+q.payload;
   }
   function saveAnswer({q,result,hit,reason,review}){
@@ -977,9 +1006,26 @@
       const target=live.options?.find(o=>o.label===item.label);
       if (!target||target.row!==item.row||target.body!==item.body||!target.body.isConnected||
           !sameContent(live,q)||selected(q)!==expected)throw Error('页面或选择有变化，请核对');
-      target.body.click();
-      expected += item.label;
-      for (let i=0; i<12 && selected(q)!==expected; i++) await delay(80);
+      const before=expected;
+      expected+=item.label;
+      const click=async el=>{
+        el.click();
+        for(let i=0;i<12&&!stopped&&selected(q)===before;i++)await delay(80);
+      };
+      await click(target.body);
+      // 少数旧页面只有原生控件。正文完全未响应时，重新确认原题和原控件，最多补点一次。
+      if(!stopped&&selected(q)===before&&target.body.matches('.after')&&target.row.matches('li')&&
+          q.root.closest('.TiMu')&&!examPage&&!target.body.closest('label,[onclick],[aria-checked],[role=radio],[role=checkbox]')){
+        const input=target.row.querySelector(native);
+        if(input&&!input.matches(':disabled,[aria-disabled=true]')&&visible(input)&&!isChapterResult(q.root)){
+          const fresh=read(q.root);
+          const retry=fresh.options?.find(o=>o.label===item.label);
+          if(retry?.body===target.body&&retry.row===target.row&&sameContent(fresh,q)&&selected(q)===before&&
+              !target.body.onclick&&!target.row.onclick&&!input.closest('[inert],.disabled,[aria-disabled=true]'))
+            await click(input);
+        }
+      }
+      if (stopped) throw Error('已停止，请检查本题');
       if (selected(q) !== expected) throw Error('选项 '+item.label+' · 页面未确认选择，请手动核对');
       await delay(280);
     }
@@ -1060,12 +1106,19 @@
       const root=el.closest('.TiMu'),row=el.closest('li,.answerBg');
       if(!root||!row||!root.contains(row)||aria===root||!root.contains(aria))return 'aria-hidden';
       const box=el===row?optionContent(row):el;
-      if(![...box.getClientRects()].some(r=>r.width>0&&r.height>0))return '无显示区域';
+      const hasArea=rects=>[...rects].some(r=>r.width>0&&r.height>0);
+      if(!hasArea(box.getClientRects())){
+        // display:contents 或浮动子元素可能让包装节点没有尺寸，检查实际文字区域。
+        const range=el.ownerDocument.createRange();
+        range.selectNodeContents(box);
+        if(!range.getClientRects||!hasArea(range.getClientRects()))return '无显示区域';
+      }
     }
     for(let p=el;p;p=p.parentElement){
       const css=win.getComputedStyle(p);
       if(css.display==='none')return 'display:none';
-      if(['hidden','collapse'].includes(css.visibility))return 'visibility:'+css.visibility;
+      // visibility 可以由子元素显式恢复，按选项正文的最终值判断。
+      if(['hidden','collapse'].includes(css.visibility)&&(p===el||!el.closest('.TiMu li')))return 'visibility:'+css.visibility;
       if(css.opacity==='0')return 'opacity:0';
       if(css.contentVisibility==='hidden')return 'content-visibility:hidden';
     }
@@ -1554,7 +1607,7 @@
     </button>
     <section hidden aria-label="CcのXueXiTong">
       <header title="拖动标题栏可移动面板">
-        <i>Cc</i><b>CcのXueXiTong</b><small>v1.9.5</small>
+        <i>Cc</i><b>CcのXueXiTong</b><small>v1.9.6</small>
         <span class="grip" aria-hidden="true"></span><button id="mini" title="收起面板" aria-label="收起面板">−</button>
       </header>
       <nav aria-label="助手功能">
@@ -2376,7 +2429,7 @@
         if(stopped||!q.print)throw Error('已停止或题目已变化');
         const result=await recognizeQuestion(q,glyphReader(root.ownerDocument,table),()=>!stopped);
         const {question,choices}=JSON.parse(result.payload);
-        box.textContent='第 '+(items.indexOf(root)+1)+' 题　'+question+'\n'+Object.entries(choices).map(([k,v])=>k+'. '+v).join('\n');
+        box.textContent=(result.glyphNote?result.glyphNote+'\n':'')+'第 '+(items.indexOf(root)+1)+' 题　'+question+'\n'+Object.entries(choices).map(([k,v])=>k+'. '+v).join('\n');
       }catch(e){box.textContent=stopped?'已停止识别':e.message;}
       finally{toggle(false);refresh();}
     };
@@ -2586,7 +2639,7 @@
       if (!tasks.length) return state('没有可处理的空题。');
       $('#fontText').hidden=true;$('#fontPreview').textContent='预览识别';
       const page=location.href,lessonAtStart=activeLesson();
-      let localCount=0;
+      let localCount=0,glyphChecks=0;
       function inspect(task){
         task.error=null;
         task.q=null;
@@ -2673,7 +2726,7 @@
       toggle(true);
       let ok=0,failed=0,disputed=0,halt='',sent=0,rejected=0;
       let hits=0,retried=0,skipBank=false,unanswered=0,reused=0;
-      const totals=()=>(skipBank?'题库 503 · 本轮改用个人 AI · ': '')+(useBank?'题库命中 '+hits+' 题 · AI 请求 '+sent+' 次':'已请求 '+sent+' 次')+(reused?' · 复用 '+reused+' 题':'')+(retried?' · 限流重试 '+retried+' 次':'')+(unanswered?' · 未配置 AI，留空 '+unanswered+' 题':'')+(localCount?' · 本地识字 '+localCount+' 题':'');
+      const totals=()=>(skipBank?'题库 503 · 本轮改用个人 AI · ': '')+(useBank?'题库命中 '+hits+' 题 · AI 请求 '+sent+' 次':'已请求 '+sent+' 次')+(reused?' · 复用 '+reused+' 题':'')+(retried?' · 限流重试 '+retried+' 次':'')+(unanswered?' · 未配置 AI，留空 '+unanswered+' 题':'')+(localCount?' · 本地识字 '+localCount+' 题':'')+(glyphChecks?' · '+glyphChecks+' 题需核对形近字':'');
       const written=new Set();
       const width=Math.min(examSingle?1:config.parallel,tasks.length);
       const queue=[];
@@ -2918,11 +2971,12 @@
             }else{
               const labels=await fill(entry.q,entry.result);
               if(courseHost&&course.autoDraft&&isChapterQuestion(el))written.add(el);
+              if(q?.glyphNote)glyphChecks++;
               if(entry.reused)reused++;
               failedItems.delete(el);
               if(key)remember(key,saveAnswer(entry));
               const tag=(q?.print?' · 本地识字':'')+(entry.hit?' · 题库命中':'')+(entry.reused?' · 复用':'');
-              record(el,index,labels+tag+(entry.review?' · 两次一致':''),entry.reason,true);
+              record(el,index,labels+tag+(entry.review?' · 两次一致':''),[q?.glyphNote,entry.reason].filter(Boolean).join(' · '),!q?.glyphNote);
               ok++;
             }
           } catch (e) {

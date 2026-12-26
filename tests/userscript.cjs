@@ -125,7 +125,7 @@ async function verifyOptionVisibility() {
   const page=mount('<iframe></iframe>');
   const frame=page.d.querySelector('iframe').contentDocument;
   frame.body.innerHTML=aria;
-  for(const el of frame.querySelectorAll('.after'))el.getClientRects=()=>[{width:150,height:22}];
+  for(const el of frame.querySelectorAll('.after,input'))el.getClientRects=()=>[{width:150,height:22}];
   await page.go();
   assert.equal(frame.querySelector('input:checked')?.value,'A',page.status());
   assert.equal(frame.querySelector('ul').getAttribute('aria-hidden'),'true');
@@ -162,7 +162,7 @@ async function verifyOptionVisibility() {
     [plain.replace('<ul>','<ul style="display:none">'),'display:none'],
     [plain.replace('<li>','<li style="opacity:0">'),'opacity:0'],
     [plain.replace('class="after"','class="after" style="visibility:hidden"'),'visibility:hidden'],
-    [plain.replace('</ul>','<li hidden><label class="before"><input type="radio" value="C">C</label><div class="after">丙</div></li></ul>'),'选项 C · 选项行不可见（hidden）']
+    [plain.replace('</ul>','<li hidden><label class="before"><input type="radio" value="C">C</label><div class="after">丙</div></li></ul>'),'选项 C · 选项文字不可见（hidden）']
   ]){
     const locked=mount(html);
     await locked.go();
@@ -176,6 +176,17 @@ async function verifyOptionVisibility() {
 
 async function verifyOptionTargets() {
   const plain=chapter('命中测试',1);
+  const restored=mount(plain.replaceAll('<li>','<li style="visibility:hidden">')
+    .replaceAll('class="after"','class="after" style="visibility:visible"'));
+  const seen=[];
+  restored.d.querySelector('ul').addEventListener('click',e=>{
+    seen.push(e.target.className);
+    if(e.target.matches('.after'))e.target.closest('li').setAttribute('aria-checked','true');
+  });
+  await restored.go();
+  assert.deepEqual(seen,['after'],restored.status());
+  restored.w.close();
+
   const meta=mount(plain.replaceAll('<li>','<li><input type="hidden" disabled>'));
   await meta.go();
   assert.equal(meta.d.querySelector('input:checked')?.value,'A',meta.status());
@@ -224,7 +235,7 @@ async function verifyOptionTargets() {
 
   for(const [html,reason] of [
     [custom.replace('<li ','<li aria-disabled="true" '),'选项行已禁用'],
-    [custom.replace('<li ','<li hidden '),'选项行不可见'],
+    [custom.replace('<li ','<li hidden '),'选项文字不可见'],
     [plain.replace('type="radio"','type="radio" disabled'),'选择控件已禁用'],
     [custom.replace('class="after"','class="after" aria-disabled="true"'),'选项文字已禁用'],
     ['<fieldset disabled>'+custom+'</fieldset>','选项行已禁用']
@@ -305,7 +316,7 @@ async function verifyChapterFonts() {
       const data = new Uint8ClampedArray(w*h*4);
       if (this.font.includes('font-cxsecret') && '样例'.includes(ch)) {
         const start=ch==='样'?0:data.length/2;
-        data.fill(255,start,start+(ambiguous?data.length/4:data.length/2));
+        data.fill(255,start,start+(ambiguous==='near'?data.length*3/8:ambiguous?data.length/4:data.length/2));
       }
       return { data };
     }
@@ -333,6 +344,12 @@ async function verifyChapterFonts() {
   await quiz.go();
   assert.equal(quiz.requests.length,0);
   assert.match(quiz.status(), /无法可靠识别/);
+  ambiguous='near';
+  await quiz.go();
+  assert.match(quiz.status(),/请核对形近字/,quiz.status());
+  assert.equal(doc.querySelector('input:checked')?.value,'A',quiz.status());
+  doc.querySelector('input:checked').checked=false;
+  quiz.requests.length=0;
   ambiguous=false;
   await quiz.go();
   assert.equal(downloads,2);
@@ -383,6 +400,9 @@ async function verifyChapterFonts() {
   await waitFor(()=>quiz.status().includes('同步完成'));
   doc.querySelector('.Py_answer span').textContent='我的答案：A';
   await new Promise(resolve=>setTimeout(resolve,30));
+  assert.equal(published().length,1);
+  ambiguous='near';
+  await quiz.$('#courseSync').onclick();
   assert.equal(published().length,1);
   ambiguous=true;
   await quiz.$('#courseSync').onclick();

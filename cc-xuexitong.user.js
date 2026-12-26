@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CcのXueXiTong
 // @namespace    local.cx.deepseek.homework
-// @version      1.9.7
+// @version      1.9.8
 // @author       cc
 // @description  学习通课程播放、阅读翻页、章节测验、作业和考试。文字客观题先查公益题库，未命中再用个人 AI，填空和简答仅用个人 AI。核对后手动提交。
 // @downloadURL  https://raw.githubusercontent.com/qiu7c/XueXiTong/main/cc-xuexitong.user.js
@@ -14,6 +14,7 @@
 // @connect      api.deepseek.com
 // @connect      api.ovoy.cc
 // @connect      cdn.ocsjs.com
+// @connect      cdn.jsdelivr.net
 // @connect      *
 // @grant        GM_notification
 // @grant        GM_registerMenuCommand
@@ -455,7 +456,7 @@
     return {count,threshold:data[2],codes:data.subarray(5,5+count),
       coarse:data.subarray(5+count,5+count*9),fine:data.subarray(5+count*9)};
   }
-  function fetchGlyphData(){
+  function fetchGlyphData(url=tableUrl,error='OCS 字形表下载失败，请检查 cdn.ocsjs.com 的访问权限后重试',timeout=15000){
     return new Promise((resolve,reject)=>{
       let request,done=false;
       const finish=(err,data)=>{
@@ -463,12 +464,12 @@
         done=true;pending.delete(abort);
         if(err)reject(err);else resolve(data);
       };
-      const fail=()=>finish(Error('OCS 字形表下载失败，请检查 cdn.ocsjs.com 的访问权限后重试'));
+      const fail=()=>finish(Error(error));
       const abort=()=>{finish(Error('已停止'));request?.abort();};
       pending.add(abort);
       try{
-        request=GM_xmlhttpRequest({method:'GET',url:tableUrl,responseType:'arraybuffer',anonymous:true,
-          timeout:15000,onload:r=>r.status===200?finish(null,r.response):fail(),
+        request=GM_xmlhttpRequest({method:'GET',url,responseType:'arraybuffer',anonymous:true,
+          timeout,onload:r=>r.status===200?finish(null,r.response):fail(),
           onerror:fail,ontimeout:fail,onabort:fail});
       }catch{fail();}
     });
@@ -709,6 +710,202 @@
       return result.replace(/\s+/g,' ').trim();
     });
   }
+  // Tesseract.js Core 6.0.0（Apache-2.0）。仅调入固定版本且校验过的本地 Worker 资源。
+  const ocrFiles=[
+    ['tesseract.js-core@6.0.0/tesseract-core-lstm.wasm.js','775a35df6f2ae100e02609443e6bd5cafcd07983dd6175454ca4a432a7730687'],
+    ['@tesseract.js-data/chi_sim@1.0.0/4.0.0_best_int/chi_sim.traineddata.gz','b8a23f10c7de500891eb458a8adc9cc58ab7f242f08b7d149f5e9aea4ad5db7c'],
+    ['@tesseract.js-data/eng@1.0.0/4.0.0_best_int/eng.traineddata.gz','45b4cb346724ac1774f1c36f42f182b887bcdb28ebe63e6fff90ac41f3fcff91']
+  ];
+  async function ocrFile([path,hash]){
+    const url='https://cdn.jsdelivr.net/npm/'+path;
+    const valid=async bytes=>bytes&&bytes.byteLength<=5000000&&
+      Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),n=>n.toString(16).padStart(2,'0')).join('')===hash;
+    let cache;
+    try{
+      cache=await caches.open('cc-ocr-6');
+      const saved=await cache.match(url);
+      if(saved){
+        const data=await saved.arrayBuffer();
+        if(await valid(data))return data;
+      }
+    }catch{}
+    if(stopped)throw Error('已停止');
+    const bytes=await fetchGlyphData(url,'OCR 资源下载失败，请允许访问 cdn.jsdelivr.net',60000);
+    if(!await valid(bytes))throw Error('OCR 资源校验失败，请检查 CDN 或更新脚本');
+    try{if(cache)await cache.put(url,new Response(bytes));}catch{}
+    return bytes;
+  }
+  // 在独立 Worker 中运行，只有 PNG 像素和本地字库，无网络接口或用户配置。
+  function ocrWorkerMain(){
+    let core,api;
+    self.onmessage=async({data})=>{
+      try{
+        if(data.models){
+          core=await TesseractCore();
+          for(const [name,bytes] of Object.entries(data.models)){
+            const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+            core.FS.writeFile('/'+name+'.traineddata',new Uint8Array(await new Response(stream).arrayBuffer()));
+          }
+          api=new core.TessBaseAPI();
+          if(api.Init(null,'chi_sim+eng',1)!==0)throw Error();
+          api.SetVariable('user_defined_dpi','300');
+          self.postMessage({ready:true});
+          return;
+        }
+        core.FS.writeFile('/input',new Uint8Array(data.png));
+        try{
+          if(api.SetImageFile(1,0)!==0)throw Error();
+          api.SetPageSegMode(data.multi?6:7);
+          api.Recognize(null);
+          self.postMessage({text:api.GetUTF8Text()});
+        }finally{core.FS.unlink('/input');api.Clear();}
+      }catch{self.postMessage({error:true});}
+    };
+  }
+  async function startLocalOcr(active,notify){
+    if(typeof Worker==='undefined'||typeof DecompressionStream==='undefined'||!crypto.subtle)
+      throw Error('当前浏览器不支持本地 OCR');
+    const files=[];
+    for(const file of ocrFiles){
+      if(!active())throw Error('已停止');
+      notify('正在加载本地 OCR · '+(files.length+1)+' / 3');
+      files.push(await ocrFile(file));
+    }
+    if(!active())throw Error('已停止');
+    const [code,chi_sim,eng]=files;
+    const url=URL.createObjectURL(new Blob([code,'\n;(',ocrWorkerMain.toString(),')();'],{type:'text/javascript'}));
+    let worker;
+    try{worker=new Worker(url);}catch{throw Error('浏览器未允许 OCR 后台线程');}
+    finally{URL.revokeObjectURL(url);}
+    function close(){worker?.terminate();worker=null;}
+    function call(message){
+      return new Promise((resolve,reject)=>{
+        if(!worker||!active())return reject(Error('OCR 已停止'));
+        const fail=why=>{close();finish(Error(why));};
+        const abort=()=>fail('已停止');
+        const timer=setTimeout(()=>fail('OCR 处理超时，请重试'),30000);
+        function finish(err,value){
+          clearTimeout(timer);pending.delete(abort);
+          if(worker)worker.onmessage=worker.onerror=worker.onmessageerror=null;
+          if(err)reject(err);else resolve(value);
+        }
+        pending.add(abort);
+        worker.onerror=worker.onmessageerror=()=>fail('浏览器无法运行本地 OCR，请检查 WebAssembly 支持');
+        worker.onmessage=({data})=>{
+          if(data?.error)fail(message.models?'OCR 字库初始化失败':'OCR 图片解读失败');
+          else finish(null,data);
+        };
+        try{worker.postMessage(message,message.models?[chi_sim,eng]:[message.png]);}
+        catch{fail('OCR 图片传递失败');}
+      });
+    }
+    await call({models:{chi_sim,eng}});
+    return {close,read:async image=>(await call(image)).text};
+  }
+
+  // 在题目所属文档内按实际字体重新绘制可见文字，避免截到账号、页面工具栏和邻题。
+  async function captureTextBlock(doc,runs){
+    const canvas=doc.createElement('canvas');
+    const ctx=canvas.getContext('2d');
+    if(!ctx||!canvas.toBlob)throw Error('浏览器不能生成题目局部图片');
+    const size=44,pad=20,height=64;
+    const glyphs=[];
+    let x=0,y=0,max=0;
+    for(const [str,family] of runs){
+      ctx.font=size+'px '+family;
+      for(const ch of str){
+        const width=ctx.measureText(ch).width;
+        if(x+width>1536){x=0;y+=height;}
+        if(y>3000)throw Error('单段文字过长，无法生成 OCR 图片');
+        glyphs.push([ch,ctx.font,x,y]);
+        x+=width;
+        max=Math.max(x,max);
+      }
+    }
+    canvas.width=Math.ceil(max)+2*pad;
+    canvas.height=y+height+pad*2;
+    ctx.fillStyle='white';ctx.fillRect(0,0,canvas.width,canvas.height);
+    ctx.fillStyle='black';ctx.textBaseline='alphabetic';
+    for(const [ch,font,left,top] of glyphs){
+      ctx.font=font;
+      ctx.fillText(ch,pad+left,pad+top+size);
+    }
+    const png=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+    if(!png)throw Error('生成 OCR 局部图片失败');
+    return {png:await png.arrayBuffer(),multi:y>0};
+  }
+  async function screenshotQuestion(q,getEngine,active,notify){
+    const doc=q.root.ownerDocument;
+    const check=()=>{
+      if(!active()||!q.root.isConnected||!visible(q.root)||isChapterResult(q.root)||
+          !sameContent(q,read(q.root)))throw Error('页面或题目已变化，请重新识别');
+    };
+    check();
+    const sample=glyphSample(q.print);
+    if(!sample||sample.length>3000)throw Error('可见文字不完整或过长');
+    // 字体必须已在当前文档加载，避免将系统回退字体显示的乱码发给 AI。
+    await loadChapterFace(doc,sample);
+    const engine=await getEngine();
+    const original=JSON.parse(q.payload);
+    const raw=[original.question,...q.options.map(o=>o.answer)];
+    const lines=[];
+    for(const [i,runs] of q.print.entries()){
+      check();
+      if(!runs.some(([,family])=>specialFamily(family))){lines.push(raw[i]);continue;}
+      notify('本地截图 OCR · '+(i+1)+' / '+q.print.length+' 段');
+      // 仅移除可精确对齐的题号和字母前缀，选项标签沿用原绑定。
+      const full=runs.map(([s])=>s).join('').trimEnd();
+      let skip=full.endsWith(raw[i])?full.length-raw[i].length:0;
+      const clipped=runs.map(([s,f])=>{
+        const str=s.slice(skip);skip=Math.max(0,skip-s.length);
+        return [str,f];
+      });
+      const image=await captureTextBlock(doc,clipped);
+      if(!active())throw Error('已停止');
+      const value=await engine.read(image);
+      let line=(value||'').trim().replace(/\s+/g,' ')
+        .replace(/(?<=[\p{Script=Han}，。、；：（）！？]) +(?=[\p{Script=Han}，。、；：（）！？])/gu,'');
+      if(!line||/[\uFFFD\uE000-\uF8FF]/.test(line))throw Error((i?'选项 '+q.options[i-1].label:'题干')+' OCR 未读出有效文字');
+      lines.push(line);
+    }
+    check();
+    const [question,...answers]=lines;
+    if(!question||answers.length!==q.options.length||new Set(answers).size!==answers.length)
+      throw Error('OCR 选项缺失或重复，请人工核对');
+    const choices=Object.fromEntries(q.options.map((o,i)=>[o.label,answers[i]]));
+    return {...q,original:q.payload,screenshot:true,glyphNote:'截图 OCR 识别，请核对文字和否定词',
+      payload:JSON.stringify({type:names[q.type],question,choices}),
+      options:q.options.map((o,i)=>({...o,answer:answers[i]}))};
+  }
+
+  function fontSession(mode,tasks,active,notify){
+    const readers=new Map();
+    let table,engine,start;
+    function getEngine(){
+      return start??=startLocalOcr(active,notify).then(value=>engine=value);
+    }
+    async function recognize(q){
+      const doc=q.root.ownerDocument;
+      let reason='';
+      if(mode!=='ocr'){
+        try{
+          table??=loadGlyphData();
+          const data=await table;
+          if(!active())throw Error('已停止');
+          if(!readers.has(doc))readers.set(doc,glyphReader(doc,data,
+            tasks.filter(t=>t.el.ownerDocument===doc).map(t=>t.q.print)));
+          return await recognizeQuestion(q,readers.get(doc),active);
+        }catch(e){
+          if(mode==='glyph'||!active()||!q.root.isConnected)throw e;
+          reason=e.message+'。';
+        }
+      }
+      try{return await screenshotQuestion(q,getEngine,active,notify);}
+      catch(e){throw Error(reason+'截图 OCR · '+e.message);}
+    }
+    return {recognize,close:()=>engine?.close()};
+  }
+
   async function recognizeQuestion(q,reader,active){
     const warnings=new Set();
     const lines=await recognizeLines(q.print,reader,active,warnings,q.options.map(o=>o.label));
@@ -1698,7 +1895,7 @@
     </button>
     <section hidden aria-label="CcのXueXiTong">
       <header title="拖动标题栏可移动面板">
-        <i>Cc</i><b>CcのXueXiTong</b><small>v1.9.7</small>
+        <i>Cc</i><b>CcのXueXiTong</b><small>v1.9.8</small>
         <span class="grip" aria-hidden="true"></span><button id="mini" title="收起面板" aria-label="收起面板">−</button>
       </header>
       <nav aria-label="助手功能">
@@ -1783,6 +1980,11 @@
             </div>
             <div id="fontNote" hidden>
               <div class="between"><small id="fontInfo"></small><button class="link" id="fontPreview">预览识别</button></div>
+              <select id="fontMode" aria-label="特殊字体识别方式">
+                <option value="auto">自动 · 字形失败后截图 OCR</option>
+                <option value="glyph">仅用 OCS 字形识别</option>
+                <option value="ocr">直接截图 OCR · 文字 AI</option>
+              </select>
               <div id="fontText" hidden></div>
             </div>
             <div id="state" role="status">仅填写空题，已有答案会保留。</div>
@@ -2506,6 +2708,12 @@
         Object.hasOwn(complexNames,type)?groupBoxes(next,type).find((box,i)=>!groupValue(next,box,i)):null;
       locate(missing||next);};
     $('#apiTab').onclick=$('#edit').onclick=()=>show(true);
+    const fontMode=$('#fontMode');
+    fontMode.value=GM_getValue('cc-font-mode-v1','auto');
+    fontMode.onchange=()=>{
+      GM_setValue('cc-font-mode-v1',fontMode.value);
+      $('#fontText').hidden=true;$('#fontPreview').textContent='预览识别';
+    };
     $('#fontPreview').onclick=async()=>{
       if(busy||testing)return;
       const box=$('#fontText');
@@ -2516,14 +2724,15 @@
       box.hidden=false;
       $('#fontPreview').textContent='收起预览';
       box.textContent='正在本地识别，不查库、不调用 AI…';
+      const session=fontSession(fontMode.value,[],()=>!stopped,message=>box.textContent=message);
       try{
-        const q=read(root),table=await loadGlyphData();
+        const q=read(root);
         if(stopped||!q.print)throw Error('已停止或题目已变化');
-        const result=await recognizeQuestion(q,glyphReader(root.ownerDocument,table),()=>!stopped);
+        const result=await session.recognize(q);
         const {question,choices}=JSON.parse(result.payload);
         box.textContent=(result.glyphNote?result.glyphNote+'\n':'')+'第 '+(items.indexOf(root)+1)+' 题　'+question+'\n'+Object.entries(choices).map(([k,v])=>k+'. '+v).join('\n');
       }catch(e){box.textContent=stopped?'已停止识别':e.message;}
-      finally{toggle(false);refresh();}
+      finally{session.close();toggle(false);refresh();}
     };
     $('#taskTab').onclick=()=>show(false);
     $('#scan').onclick=()=>{refresh();if(detailPage()||summaryPage())return;state(list().length?'已更新题目列表。':'等待作业、考试或测验加载。');};
@@ -2585,7 +2794,7 @@
     };
     $('#choices').onchange=()=>{if($('#choices').value)$('#model').value=$('#choices').value;};
     function lock(){
-      $('#fontPreview').disabled=$('#settings fieldset').disabled=busy||testing;
+      fontMode.disabled=$('#fontPreview').disabled=$('#settings fieldset').disabled=busy||testing;
       $('#bankFields').disabled=$('#bankSave').disabled=$('#bankTest').disabled=$('#bankTab').disabled=busy||testing;
       $('#scan').disabled=busy||testing;
       $('#test').disabled=busy;
@@ -2731,7 +2940,7 @@
       if (!tasks.length) return state('没有可处理的空题。');
       $('#fontText').hidden=true;$('#fontPreview').textContent='预览识别';
       const page=location.href,lessonAtStart=activeLesson();
-      let localCount=0,glyphChecks=0;
+      let localCount=0,glyphChecks=0,ocrCount=0;
       function inspect(task){
         task.error=null;
         task.q=null;
@@ -2768,27 +2977,20 @@
         toggle(true);
         $('#log').replaceChildren();
         const active=()=>!stopped&&page===location.href&&lessonAtStart===activeLesson()&&!(ownedJob&&deadlineReached());
+        const session=fontSession(fontMode.value,printed,active,state);
         try{
-          state('正在加载 OCS 字形表，题目文字在本地识别…');
-          const table=await loadGlyphData();
-          const readers=new Map();
           for(const [i,task] of printed.entries()){
             if(!active())break;
             state('本地识别字体 '+(i+1)+' / '+printed.length+' 题');
             try{
-              const doc=task.el.ownerDocument;
-              if(!doc.defaultView||!task.el.isConnected)throw Error('题目已刷新');
-              if(!readers.has(doc))readers.set(doc,glyphReader(doc,table,
-                printed.filter(t=>t.el.ownerDocument===doc).map(t=>t.q.print)));
-              task.q=await recognizeQuestion(task.q,readers.get(doc),()=>!stopped);
-              if(task.q.glyphNote)glyphChecks++;
+              if(!task.el.ownerDocument.defaultView||!task.el.isConnected)throw Error('题目已刷新');
+              task.q=await session.recognize(task.q);
+              if(task.q.screenshot)ocrCount++;
+              else if(task.q.glyphNote)glyphChecks++;
               localCount++;
             }catch(e){task.error=e;}
           }
-        }catch(e){
-          if(!stopped&&printed.length===tasks.length){state(e.message+'，未发送题目。');return;}
-          for(const task of printed)if(!task.q.original)task.error=e;
-        }finally{toggle(false);}
+        }finally{session.close();toggle(false);}
         if(!active())return state(stopped?'已停止识别。':'页面已变化，请重新开始。');
         const liveConfig=loadConfig();
         if(!sameBank(loadBank(),b)||Object.keys(defaults).some(k=>liveConfig[k]!==config[k]))
@@ -2811,8 +3013,8 @@
           task.leader=unique.get(task.key);
         }else unique.set(task.key,task);
       }
-      const choices=tasks.filter(t=>!t.error&&t.q&&!needsVision(t.q)&&!privateType(t.el)&&!t.leader&&!t.cached);
-      if(!canAsk&&!vision&&!choices.length&&!tasks.some(t=>t.cached||t.error)){show(true);feedback('填空、简答和复杂题不查公益题库，请配置个人 AI 后再开始。',true);return;}
+      const choices=tasks.filter(t=>!t.error&&t.q&&!t.q.screenshot&&!needsVision(t.q)&&!privateType(t.el)&&!t.leader&&!t.cached);
+      if(!canAsk&&!vision&&!choices.length&&!tasks.some(t=>t.cached||t.error)){show(true);feedback(ocrCount?'截图 OCR 已读出文字，请配置个人文字 AI 后再开始。':'填空、简答和复杂题不查公益题库，请配置个人 AI 后再开始。',true);return;}
       if(!canAsk&&!vision&&!b.enabled&&!tasks.some(t=>t.cached)){show('bank');bankMsg('勾选启用并保存即可查客观题。填空、简答和复杂题需要个人 AI。');return;}
       const useBank=b.enabled&&choices.length>0;
       $('#log').replaceChildren();
@@ -2820,7 +3022,7 @@
       toggle(true);
       let ok=0,failed=0,disputed=0,halt='',sent=0,rejected=0;
       let hits=0,retried=0,skipBank=false,unanswered=0,reused=0;
-      const totals=()=>(skipBank?'题库 503 · 本轮改用个人 AI · ': '')+(useBank?'题库命中 '+hits+' 题 · AI 请求 '+sent+' 次':'已请求 '+sent+' 次')+(reused?' · 复用 '+reused+' 题':'')+(retried?' · 限流重试 '+retried+' 次':'')+(unanswered?' · 未配置 AI，留空 '+unanswered+' 题':'')+(localCount?' · 本地识字 '+localCount+' 题':'')+(glyphChecks?' · '+glyphChecks+' 题需核对形近字':'');
+      const totals=()=>(skipBank?'题库 503 · 本轮改用个人 AI · ': '')+(useBank?'题库命中 '+hits+' 题 · AI 请求 '+sent+' 次':'已请求 '+sent+' 次')+(reused?' · 复用 '+reused+' 题':'')+(retried?' · 限流重试 '+retried+' 次':'')+(unanswered?' · 未配置 AI，留空 '+unanswered+' 题':'')+(localCount?' · 本地识字 '+localCount+' 题':'')+(ocrCount?' · 截图 OCR '+ocrCount+' 题':'')+(glyphChecks?' · '+glyphChecks+' 题需核对形近字':'');
       const written=new Set();
       const width=Math.min(examSingle?1:config.parallel,tasks.length);
       const queue=[];
@@ -2849,7 +3051,7 @@
           try{
             if(task.error)continue;
             const q=task.q;
-            if(q.print&&!q.original||privateType(task.el)||needsVision(q)||!Object.hasOwn(names,q.type))throw Error('题型已变化，不查库');
+            if(q.screenshot||q.print&&!q.original||privateType(task.el)||needsVision(q)||!Object.hasOwn(names,q.type))throw Error('题型已变化，不查库');
             const length=encoder.encode(q.payload).length+1;
             if(length>60000)throw Error('题目超出查库大小限制，已留空');
             if(!batches.length||batches[batches.length-1].length>=size||bytes+length>60000){
@@ -2990,7 +3192,7 @@
           if(!current(el))return null;
           if(error)throw error;
           if(privateType(el)&&!canAsk&&!vision)return {blank:true};
-          if(useBank&&!needsVision(q)&&!privateType(el)){
+          if(useBank&&!q.screenshot&&!needsVision(q)&&!privateType(el)){
             if(!q||!sameContent(read(el),q))throw Error('查库后题目已变化，请重新识别');
             if(entry?.state==='miss'&&!canAsk)return {blank:true};
             if(entry){
@@ -3068,7 +3270,7 @@
               if(entry.reused)reused++;
               failedItems.delete(el);
               if(key)remember(key,saveAnswer(entry));
-              const tag=(q?.print?' · 本地识字':'')+(entry.hit?' · 题库命中':'')+(entry.reused?' · 复用':'');
+              const tag=(q?.screenshot?' · 截图 OCR':q?.print?' · 本地识字':'')+(entry.hit?' · 题库命中':'')+(entry.reused?' · 复用':'');
               record(el,index,labels+tag+(entry.review?' · 两次一致':''),[q?.glyphNote,entry.reason].filter(Boolean).join(' · '),!q?.glyphNote);
               ok++;
             }

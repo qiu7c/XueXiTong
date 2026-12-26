@@ -268,6 +268,90 @@ async function verifyOptionTargets() {
   console.log('PASS custom chapter options, hidden metadata, selection confirmation, true locks and changes during lookup');
 }
 
+async function verifyScreenshotOcr() {
+  const crypto=require('node:crypto');
+  const bytes=Uint8Array.of(9,8,7);
+  const digest=crypto.createHash('sha256').update(bytes).digest('hex');
+  const source=script.replace(/const ocrFiles=\[[\s\S]*?\];/,s=>s.replace(/[0-9a-f]{64}/g,digest));
+  const special='<div class="font-cxsecret" style="font-family:font-cxsecret">'+chapter('原始字形',1)+'</div>';
+  function setup(mode='auto',action='ok'){
+    const stats={fonts:0,files:0,captures:[],closed:0};
+    const scene=mount(special+chapter('命中普通题',2),undefined,{'cc-font-mode-v1':mode},w=>{
+      const send=w.GM_xmlhttpRequest;
+      w.GM_xmlhttpRequest=req=>{
+        if(req.method!=='GET')return send(req);
+        assert.ok(req.anonymous&&!req.data);
+        if(req.url.includes('ocsjs.com')){stats.fonts++;req.onerror();}
+        else{
+          assert.ok(req.url.startsWith('https://cdn.jsdelivr.net/npm/'));
+          stats.files++;
+          req.onload({status:200,response:action==='corrupt'?new ArrayBuffer(5):bytes.slice().buffer});
+        }
+        return {abort(){}};
+      };
+      const doc=w.document;
+      doc.fonts={load:async()=>[{status:'loaded'}]};
+      Object.defineProperty(w.crypto,'subtle',{value:crypto.webcrypto.subtle});
+      w.DecompressionStream=class {};
+      w.URL.createObjectURL=()=>'blob:test';
+      w.URL.revokeObjectURL=()=>{};
+      w.HTMLCanvasElement.prototype.getContext=function(){
+        this.drawn='';
+        return {measureText:()=>({width:40}),fillRect(){},fillText:ch=>this.drawn+=ch};
+      };
+      w.HTMLCanvasElement.prototype.toBlob=function(cb){
+        stats.captures.push(this.drawn);
+        cb({arrayBuffer:async()=>new ArrayBuffer(8)});
+      };
+      w.Worker=class {
+        constructor(){this.answers=['本 地 题 干','选 项 一','选 项 二'];}
+        postMessage(task){
+          if(task.models)return this.onmessage({data:{ready:true}});
+          if(action==='stop')return void scene.go();
+          if(action==='change')doc.querySelector('.clearfix').textContent='变化后的题目';
+          this.onmessage({data:{text:action==='empty'?'':this.answers.shift()}});
+        }
+        terminate(){stats.closed++;}
+      };
+    },source);
+    return {...scene,stats};
+  }
+  const page=setup();
+  await page.$('#fontPreview').onclick();
+  assert.match(page.$('#fontText').textContent,/本地题干/);
+  assert.equal(page.requests.length,0);
+  assert.deepEqual(page.stats.captures,['原始字形','甲','乙']);
+  await page.go();
+  assert.match(page.status(),/截图 OCR/);
+  const bank=page.requests.find(r=>r.op==='lookup_batch');
+  assert.deepEqual(bank.items.map(q=>q.question),['命中普通题']);
+  const sent=page.requests.find(r=>r.messages).messages[1].content;
+  assert.equal(typeof sent,'string');
+  const q=JSON.parse(sent);
+  assert.equal(q.question,'本地题干');
+  assert.deepEqual(q.choices,{A:'选项一',B:'选项二'});
+  assert.doesNotMatch(sent,/原始字形|data:image|base64|font-cxsecret/);
+  assert.equal(page.d.querySelector('input:checked').value,'B');
+  assert.equal(page.stats.closed,2);
+  assert.equal(page.stats.fonts,2);
+  page.w.close();
+
+  for(const action of ['corrupt','empty','change','stop']){
+    const p=setup('ocr',action);
+    await p.go();
+    assert.equal(p.stats.fonts,0);
+    assert.equal(p.stats.closed,action==='corrupt'?0:1);
+    assert.ok(p.requests.every(r=>r.op==='lookup_batch'&&r.items.every(q=>q.question==='命中普通题')),p.status());
+    assert.equal(p.d.querySelector('.TiMu').querySelector('input:checked'),null);
+    p.w.close();
+  }
+  const off=setup('glyph');
+  await off.go();
+  assert.equal(off.stats.files,0);
+  off.w.close();
+  console.log('PASS OCR fallback, preview, text-only AI, resource integrity, cancellation, question changes and bank isolation');
+}
+
 async function verifyChapterFonts() {
   const plain = mount('<div class="font-cxsecret">' +
     Array.from({ length: 15 }, (_, i) => chapter('命中题' + i, i)).join('') + '</div>');
@@ -766,6 +850,7 @@ async function verifyFunctionalChanges() {
 (async () => {
   await verifyOptionVisibility();
   await verifyOptionTargets();
+  await verifyScreenshotOcr();
   await verifyChapterFonts();
   await verifyLayout();
   await verifyCourseAndSearch();
